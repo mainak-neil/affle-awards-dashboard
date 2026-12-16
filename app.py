@@ -203,6 +203,59 @@ def parse_date(value):
     return pd.to_datetime(s, errors="coerce", dayfirst=not iso)
 
 
+MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+_MON = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+_DATE_RES = [
+    re.compile(r"(\d{1,2})(?:st|nd|rd|th)?\s*(?:of\s+)?" + _MON + r"\.?,?\s*(\d{4})", re.I),   # 5th January 2027
+    re.compile(_MON + r"\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{4})", re.I),                    # January 15, 2027
+    re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})"),                                                   # 2027-01-15
+    re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})"),                                           # 15/01/2027
+]
+
+
+def extract_dates(text) -> list:
+    """All (label, date) pairs in a deadline cell, e.g.
+    'Early Bird – 5th January 2027 | Extended – 10th February 2027' -> [('Early Bird', 5 Jan), ('Extended', 10 Feb)]."""
+    if isinstance(text, (pd.Timestamp, datetime)):
+        return [("", pd.Timestamp(text))]
+    s = str(text or "")
+    found = []
+    for i, rx in enumerate(_DATE_RES):
+        for m in rx.finditer(s):
+            g = m.groups()
+            try:
+                if i == 0:
+                    d = pd.Timestamp(int(g[2]), MONTHS[g[1][:3].lower()], int(g[0]))
+                elif i == 1:
+                    d = pd.Timestamp(int(g[2]), MONTHS[g[0][:3].lower()], int(g[1]))
+                elif i == 2:
+                    d = pd.Timestamp(int(g[0]), int(g[1]), int(g[2]))
+                else:
+                    d = pd.Timestamp(int(g[2]), int(g[1]), int(g[0]))
+            except (ValueError, KeyError):
+                continue
+            if any(abs(m.start() - st) < 3 for st, _, _ in found):
+                continue
+            seg = re.split(r"[|;\n]", s[:m.start()])[-1]
+            label = re.sub(r"(deadline|date)", "", seg, flags=re.I).strip(" –—-:,()").strip()
+            found.append((m.start(), label.title() if label.islower() else label, d))
+    return [(l, d) for _, l, d in sorted(found)]
+
+
+def pick_deadline(text, today=None):
+    """(date used for the countdown, note listing the other milestones)."""
+    today = today or pd.Timestamp(datetime.now().date())
+    ds = extract_dates(text)
+    if not ds:
+        d = parse_date(text)
+        return d, ""
+    future = [x for x in ds if x[1] >= today]
+    main = future[0] if future else ds[-1]
+    others = [f"{l or 'Also'} {d:%d %b %Y}" for l, d in ds if (l, d) != main]
+    note = (f"{main[0]} · " if main[0] else "") + " · ".join(others)
+    return main[1], note.strip(" ·")
+
+
 def normalise_quarter(value, fy_start: int) -> str | None:
     """Turn whatever was typed in the Quarter column into 'Q1 FY27' (or 'Q1 2026').
     Accepts quarter text in many styles, or a date typed in the wrong column."""
@@ -257,9 +310,11 @@ def clean_entries(raw: pd.DataFrame, fy_start: int) -> tuple[pd.DataFrame, list[
             df[c].astype(str).str.replace(r"[,$₹\s]", "", regex=True), errors="coerce"
         ).fillna(0)
     df["Status"] = df["Status"].map(normalise_status)
-    for c in ["Submission Date", "Result Date"]:
-        if not pd.api.types.is_datetime64_any_dtype(df[c]):
-            df[c] = pd.to_datetime(df[c].map(parse_date), errors="coerce")
+    sd = df["Submission Date"].map(pick_deadline)
+    df["Deadline note"] = sd.map(lambda x: x[1])
+    df["Submission Date"] = pd.to_datetime(sd.map(lambda x: x[0]), errors="coerce")
+    if not pd.api.types.is_datetime64_any_dtype(df["Result Date"]):
+        df["Result Date"] = pd.to_datetime(df["Result Date"].map(parse_date), errors="coerce")
 
     # Quarter: manual override > Result Date > Submission Date
     labels = []
@@ -747,19 +802,35 @@ def deadline_text(d):
     return when, d.strftime("%d %b %Y"), days
 
 
+def upcoming_owner(bus_values) -> str:
+    """'Status: Interest Checking' for stage words, 'BU: mediasmart, Newton' for real BUs."""
+    vals = sorted({str(b).strip() for b in bus_values if str(b).strip()}, key=str.lower)
+    txt = ", ".join(vals)
+    if not txt or txt.upper() in {"TBD", "UNASSIGNED"}:
+        return "BUs to be confirmed"
+    if re.search(r"interest|checking|tbd|evaluat|planning|shortlist", txt, re.I):
+        return f"Status: {txt}"
+    return f"BU: {txt}"
+
+
+def deadline_note(g) -> str:
+    notes = [n for n in g.get("Deadline note", pd.Series(dtype=str)) if n]
+    return notes[0] if notes else ""
+
+
 def upcoming_cards(up: pd.DataFrame) -> str:
     cards = ""
     for award, g in up.groupby("Award"):
         when, date_s, days = deadline_text(g["Submission Date"].min())
         note = "; ".join(sorted({n for n in g["Notes"] if n}))
-        bus = ", ".join(sorted(b for b in g["BU"].unique()))
-        bus = "to be confirmed" if bus.upper() in {"TBD", "UNASSIGNED", ""} else bus
+        owner = upcoming_owner(g["BU"].unique())
+        dnote = deadline_note(g)
         color = "#ef5da8" if (days is not None and days < 0) else "#f2a53c"
         planned = int(g["Submissions"].sum())
         when = when + (f" · {planned} planned entr{'y' if planned == 1 else 'ies'}" if planned else "")
         cards += (f'<div class="k" style="--c:{color}"><div class="l">{esc(when)}</div>'
                   f'<div class="v" style="font-size:16px;white-space:normal">{esc(award)}</div>'
-                  f'<div class="s">{esc(date_s) + " · " if date_s else ""}BU: {esc(bus)}'
+                  f'<div class="s">{esc(date_s) + " · " if date_s else ""}{esc(dnote) + " · " if dnote else ""}{esc(owner)}'
                   f'{" · " + esc(note) if note else ""}</div></div>')
     return (COMMON_HTML_CSS + '<style>.kgrid-wide{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));}</style>'
             + f'<div class="kgrid kgrid-wide">{cards}</div>')
@@ -1035,18 +1106,21 @@ else:
     html_block(KPI_CSS + f'<div class="kx">{"".join(cards)}</div>', COUNT_UP_JS)
     if not upcoming_df.empty:
         items = ""
-        for award, g in upcoming_df.groupby("Award"):
+        _ord = upcoming_df.groupby("Award")["Submission Date"].min().sort_values(na_position="last").index
+        for award in _ord:
+            g = upcoming_df[upcoming_df["Award"] == award]
             when, date_s, days = deadline_text(g["Submission Date"].min())
             planned = int(g["Submissions"].sum())
-            bus = ", ".join(sorted(b for b in g["BU"].unique()))
-            bus = "BUs to be confirmed" if bus.upper() in {"TBD", "UNASSIGNED"} else bus
+            owner = upcoming_owner(g["BU"].unique())
+            dnote = deadline_note(g)
             late = days is not None and days < 0
             planned_txt = f"{planned} planned entr{'y' if planned == 1 else 'ies'}" if planned else ""
             items += (f'<div class="cu-item"><div class="cu-name">{esc(award)}</div>'
                       f'<div class="cu-meta"><span class="cu-pill{" late" if late else ""}">{esc(when)}</span>'
                       f'{f"<span>{esc(date_s)}</span>" if date_s else ""}'
+                      f'{f"<span class=cu-note>{esc(dnote)}</span>" if dnote else ""}'
                       f'{f"<span>{planned_txt}</span>" if planned_txt else ""}'
-                      f'<span>{esc(bus)}</span></div></div>')
+                      f'<span class="cu-own">{esc(owner)}</span></div></div>')
         html_block("""<style>
 .cu-wrap {display:flex; align-items:stretch; gap:14px; background:linear-gradient(100deg,#FFF8EA,#FFFFFF 60%);
   border:1px solid #F3DFB4; border-radius:14px; padding:12px 16px; margin:2px 0 6px; flex-wrap:wrap;}
@@ -1059,6 +1133,8 @@ else:
 .cu-meta {display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:#6A7389; margin-top:3px; align-items:center;}
 .cu-pill {font-weight:600; color:#8A5A0B; background:#FDF1DE; padding:1px 8px; border-radius:999px;}
 .cu-pill.late {color:#A3185A; background:#FDE4EF;}
+.cu-note {color:#7A5408;}
+.cu-own {font-weight:600; color:#4A5470;}
 @keyframes cuPulse {0%{box-shadow:0 0 0 0 rgba(232,180,74,.6)}70%{box-shadow:0 0 0 7px rgba(232,180,74,0)}100%{box-shadow:0 0 0 0 rgba(232,180,74,0)}}
 @media (prefers-reduced-motion: reduce){ .cu-tag i {animation:none;} }
 </style>""" + f'<div class="cu-wrap"><div class="cu-tag"><i></i>Coming up</div><div class="cu-list">{items}</div></div>')
