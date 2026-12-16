@@ -1404,7 +1404,8 @@ with t_q:
                     st.markdown(f"- **{a}** — {int(w)} of {int(sbm)} won")
     st.divider()
     st.markdown("#### Compare any two quarters")
-    qs = [x for x in quarters_all if x in df["Quarter"].unique()]
+    dfq = df[df["Status"] != "Upcoming"]  # upcoming deadlines are not quarter activity
+    qs = [x for x in quarters_all if x in dfq["Quarter"].unique()]
     dated = [x for x in qs if x != "Unassigned"]
     if len(qs) < 2:
         st.info("Add Result Dates (or a Quarter) in the sheet to compare quarters. "
@@ -1415,23 +1416,52 @@ with t_q:
         qb = c2.selectbox("with", qs, index=qs.index(dated[-1]) if dated else len(qs) - 1, key="qb")
 
         def qstats(qq):
-            d = df[df["Quarter"] == qq]
+            d = dfq[dfq["Quarter"] == qq]
             dd = d[d["Status"] == "Declared"]
             w, ds = d["Won"].sum(), dd["Submissions"].sum()
             return dict(subs=d["Submissions"].sum(), won=w, spend=d["Cost (USD)"].sum() * FX,
                         rate=(w / ds * 100) if ds else 0, prog=d["Award"].nunique())
 
         A, B = qstats(qa), qstats(qb)
-        m = st.columns(5)
-        m[0].metric(f"Submissions · {qb}", f"{B['subs']:,.0f}", f"{B['subs'] - A['subs']:+,.0f} vs {qa}")
-        m[1].metric(f"Awards won · {qb}", f"{B['won']:,.0f}", f"{B['won'] - A['won']:+,.0f} vs {qa}")
-        m[2].metric(f"Spend · {qb}", money(B["spend"] / FX), f"{'+' if B['spend'] >= A['spend'] else '-'}{SYM}{abs(B['spend'] - A['spend']):,.0f} vs {qa}",
-                    delta_color="inverse")
-        m[3].metric(f"Win rate · {qb}", f"{B['rate']:.0f}%", f"{B['rate'] - A['rate']:+.0f} pts vs {qa}")
-        m[4].metric(f"Programs · {qb}", f"{B['prog']}", f"{B['prog'] - A['prog']:+d} vs {qa}")
+        def cmp_card(label, a_val, b_val, fmt, unit="", good_up=True, color="#0ea99b"):
+            diff = b_val - a_val
+            if abs(diff) < 1e-9:
+                cls, arrow = "eq", "→"
+            else:
+                better = (diff > 0) == good_up
+                cls, arrow = ("up" if better else "down"), ("▲" if diff > 0 else "▼")
+            dtxt = "No change" if cls == "eq" else f"{arrow} {fmt(abs(diff))}{unit}"
+            return (f'<div class="qc" style="--c:{color}"><div class="ql">{esc(label)}</div>'
+                    f'<div class="qv">{fmt(b_val)}{unit if unit != " pts" else "%"}</div>'
+                    f'<div class="qd {cls}">{esc(dtxt)}</div>'
+                    f'<div class="qf"><span>{esc(qa)}</span><b>{fmt(a_val)}{unit if unit != " pts" else "%"}</b></div></div>')
+        num = lambda v: f"{v:,.0f}"
+        cur_ = lambda v: f"{SYM}{v:,.0f}"
+        cards_q = "".join([
+            cmp_card("Submissions", A["subs"], B["subs"], num, color="#0ea99b"),
+            cmp_card("Awards won", A["won"], B["won"], num, color=GOLD),
+            cmp_card("Spend", A["spend"], B["spend"], cur_, good_up=False, color="#7c6ff0"),
+            cmp_card("Win rate", A["rate"], B["rate"], num, unit=" pts", color="#3b8fd6"),
+            cmp_card("Programs", A["prog"], B["prog"], num, color="#ef5da8"),
+        ])
+        html_block(f"""<style>
+.qhead {{font-size:13px; color:#6A7389; margin:2px 0 8px;}} .qhead b {{color:#0E1A3A;}}
+.qg {{display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px;}}
+@media (max-width:1100px){{ .qg {{grid-template-columns:repeat(3,minmax(0,1fr));}} }}
+@media (max-width:640px){{ .qg {{grid-template-columns:repeat(2,minmax(0,1fr));}} }}
+.qc {{background:#fff; border:1px solid #E4E8EF; border-top:3px solid var(--c); border-radius:14px; padding:14px 16px;
+  display:flex; flex-direction:column; gap:6px; min-width:0;}}
+.ql {{font-size:13px; font-weight:600; color:#4A5470;}}
+.qv {{font-family:'Sora','Segoe UI',sans-serif; font-size:30px; font-weight:700; color:#0E1A3A; line-height:1.1; white-space:nowrap;}}
+.qd {{align-self:flex-start; font-size:12.5px; font-weight:700; padding:3px 10px; border-radius:999px; white-space:nowrap;}}
+.qd.up {{background:#E3F6F3; color:#0B7F74;}} .qd.down {{background:#FDE4EF; color:#A3185A;}} .qd.eq {{background:#F3F5F9; color:#59617A;}}
+.qf {{display:flex; justify-content:space-between; gap:8px; font-size:12px; color:#6A7389; border-top:1px solid #F0F2F6; padding-top:7px; margin-top:2px;}}
+.qf b {{color:#1D2740;}}
+</style><div class="qhead">Showing <b>{esc(qb)}</b>, with the change from <b>{esc(qa)}</b> (green = better, red = worse)</div>
+<div class="qg">{cards_q}</div>""")
 
         with st.container(border=True):
-            cmp_ = df[df["Quarter"].isin([qa, qb])].groupby(["BU", "Quarter"], as_index=False)["Won"].sum()
+            cmp_ = dfq[dfq["Quarter"].isin([qa, qb])].groupby(["BU", "Quarter"], as_index=False)["Won"].sum()
             fig = px.bar(cmp_, x="BU", y="Won", color="Quarter", barmode="group", text="Won",
                          color_discrete_sequence=["#C9D2E0", "#0ea99b"], category_orders={"Quarter": [qa, qb]},
                          title=f"Awards won by BU: {qa} vs {qb}")
@@ -1443,7 +1473,7 @@ with t_q:
         section("Business unit × quarter grid")
         metric_q = st.segmented_control("Show", ["Won", "Submissions", "Spend"], default="Won", key="qmetric") or "Won"
         val_col = "Cost (USD)" if metric_q == "Spend" else metric_q
-        piv = df.pivot_table(index="BU", columns="Quarter", values=val_col, aggfunc="sum", fill_value=0)
+        piv = dfq.pivot_table(index="BU", columns="Quarter", values=val_col, aggfunc="sum", fill_value=0)
         piv = piv[[c for c in quarters_all if c in piv.columns]] * (FX if metric_q == "Spend" else 1)
         piv["Total"] = piv.sum(axis=1)
         piv = piv.sort_values("Total", ascending=False)
