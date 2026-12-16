@@ -424,6 +424,22 @@ section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"] p, sectio
 section[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:hover p {color:#FFD27A !important;}
 section[data-testid="stSidebar"] hr {border-color:rgba(255,255,255,.1) !important;}
 section[data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] svg, section[data-testid="stSidebar"] button[kind="header"] svg {fill:#AEB8D0 !important; color:#AEB8D0 !important;}
+section[data-testid="stSidebar"] .st-key-nav_intel button {position:relative; overflow:hidden; border:none !important;
+  min-height:48px; border-radius:12px !important; padding-right:54px !important;
+  background:linear-gradient(110deg,#E8B44A 0%,#F6D27E 35%,#E8B44A 55%,#C98F22 100%) !important; background-size:220% 100% !important;
+  box-shadow:0 0 0 1px rgba(255,226,150,.55), 0 8px 26px rgba(232,180,74,.38);
+  animation:navShine 5s ease-in-out infinite, navGlow 2.6s ease-in-out infinite; transition:transform .15s ease;}
+section[data-testid="stSidebar"] .st-key-nav_intel button:hover {transform:translateY(-1px) scale(1.01);}
+section[data-testid="stSidebar"] .st-key-nav_intel button p, section[data-testid="stSidebar"] .st-key-nav_intel button span {color:#0E1A3A !important; font-weight:800 !important; font-size:14.5px !important; letter-spacing:.01em;}
+section[data-testid="stSidebar"] .st-key-nav_intel button::after {content:"NEW"; position:absolute; right:10px; top:50%; transform:translateY(-50%);
+  font-size:9.5px; font-weight:800; letter-spacing:.08em; color:#E8B44A; background:#0E1A3A; padding:2px 6px; border-radius:999px;}
+section[data-testid="stSidebar"] .st-key-nav_qoq button {min-height:44px; border-radius:12px !important;
+  background:rgba(255,255,255,.06) !important; border:1px solid rgba(124,111,240,.55) !important; transition:background .2s ease, border-color .2s ease;}
+section[data-testid="stSidebar"] .st-key-nav_qoq button:hover {background:rgba(124,111,240,.18) !important; border-color:#A79CFF !important;}
+section[data-testid="stSidebar"] .st-key-nav_qoq button p, section[data-testid="stSidebar"] .st-key-nav_qoq button span {color:#E3E8F3 !important; font-weight:700 !important;}
+@keyframes navShine {0%,100%{background-position:100% 0} 50%{background-position:0% 0}}
+@keyframes navGlow {0%,100%{box-shadow:0 0 0 1px rgba(255,226,150,.55), 0 6px 20px rgba(232,180,74,.30)} 50%{box-shadow:0 0 0 1px rgba(255,236,180,.9), 0 10px 32px rgba(232,180,74,.55)}}
+@media (prefers-reduced-motion: reduce){ section[data-testid="stSidebar"] .st-key-nav_intel button {animation:none;} }
 .sb-brand {display:flex; align-items:center; gap:12px; padding:14px; margin:4px 0 18px; border-radius:14px;
   background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.09);}
 .sb-brand img {height:36px; border-radius:8px; box-shadow:0 0 0 1px rgba(255,255,255,.14), 0 6px 16px rgba(0,0,0,.25);}
@@ -526,6 +542,24 @@ def section(title: str, sub: str = ""):
                 unsafe_allow_html=True)
 
 
+def how_to(md: str, label: str = "How to use", container=None):
+    """Small ⓘ popover with usage notes."""
+    host = container or st
+    try:
+        pop = host.popover(label, icon=":material/info:", type="tertiary")
+    except TypeError:  # older Streamlit without popover type
+        pop = host.popover(f"ⓘ {label}")
+    with pop:
+        st.markdown(md)
+
+
+def go_to(tab: str, **state):
+    st.session_state["main_tab"] = tab
+    st.session_state["scroll_to_tabs"] = True
+    for k, v in state.items():
+        st.session_state[k] = v
+
+
 def show_df(data, container=None, **kw):
     if isinstance(data, pd.DataFrame):
         data = data.copy()
@@ -603,6 +637,12 @@ def _clear_filters():
 
 
 with st.sidebar:
+    st.markdown('<div class="sb-sec"><b>Quick access</b></div>', unsafe_allow_html=True)
+    st.button("Awards Intelligence", key="nav_intel", icon=":material/auto_awesome:", width="stretch",
+              on_click=go_to, args=("✦ Intelligence",), help="Analyst engine: priorities, competitors, cost optimisation")
+    st.button("Q-o-Q comparison", key="nav_qoq", icon=":material/compare_arrows:", width="stretch",
+              on_click=go_to, args=("Quarters · Q-o-Q",), help="Every quarter compared with the one before")
+    st.markdown('<div style="height:6px"></div>', unsafe_allow_html=True)
     n_active = sum(1 for k in FILTER_KEYS if st.session_state.get(k))
     st.markdown(f'<div class="sb-sec"><b>Filters</b><em class="{"" if n_active else "off"}">'
                 f'{n_active if n_active else "None"} active</em></div>', unsafe_allow_html=True)
@@ -1028,8 +1068,16 @@ if data_warnings:
         for w in data_warnings:
             st.markdown(f"- {w}")
 
-t_over, t_intel, t_award, t_bu, t_q, t_client, t_pipe, t_custom, t_data = st.tabs(
-    ["Overview", "✦ Intelligence", "Awards", "Business units", "Quarters", "Clients", "Pipeline", "Build your own", "Data"])
+TAB_LABELS = ["Overview", "✦ Intelligence", "Awards", "Business units", "Quarters · Q-o-Q", "Clients", "Pipeline",
+              "Build your own", "Data"]
+try:
+    t_over, t_intel, t_award, t_bu, t_q, t_client, t_pipe, t_custom, t_data = st.tabs(
+        TAB_LABELS, key="main_tab", on_change="rerun")
+except TypeError:  # older Streamlit: tabs can't be switched from code
+    t_over, t_intel, t_award, t_bu, t_q, t_client, t_pipe, t_custom, t_data = st.tabs(TAB_LABELS)
+if st.session_state.pop("scroll_to_tabs", False):
+    html_block("<span></span>", "setTimeout(function(){var t=document.querySelector('[role=tablist]');"
+               "if(t){t.scrollIntoView({behavior:'smooth',block:'start'});}},350);")
 
 # ----------------------------------------------------------------------------
 # Overview
@@ -1201,6 +1249,85 @@ with t_bu:
 # Quarters: compare two quarters + BU × quarter grid
 # ----------------------------------------------------------------------------
 with t_q:
+    from plotly.subplots import make_subplots
+    qq1, qq2 = st.columns([0.86, 0.14], vertical_alignment="bottom")
+    with qq1:
+        section("Quarter-over-quarter comparison", "Each quarter compared with the one before, based on result dates")
+    with qq2:
+        how_to("**What it shows:** how every quarter performed against the previous one.\n\n"
+               "- Quarters come from the **Result Date** column (Indian FY: Apr–Jun = Q1). Awards without a result date are left out.\n"
+               "- **Δ columns** show the change vs the previous quarter: green is better, red is worse "
+               "(for cost per win, lower is better).\n"
+               "- The top cards compare the **latest quarter with the one before**.\n"
+               "- Open a quarter at the bottom to see which awards were declared in it.\n"
+               "- Sidebar filters apply, so pick one BU to see its own Q-o-Q trend.\n\n"
+               "Further down, *Compare any two quarters* lets you pick a specific pair.", "How to use")
+    dq = df[(df["Status"] == "Declared") & (df["Quarter"] != "Unassigned") & (df["Submissions"] > 0)]
+    qorder = [q for q in quarters_all if q in dq["Quarter"].unique()]
+    if len(qorder) < 2:
+        st.info("Q-o-Q needs declared awards in at least two quarters. Fill the Result Date for each declared award in the sheet.")
+    else:
+        qt = dq.groupby("Quarter").agg(Programs=("Award", "nunique"), Entries=("Submissions", "sum"),
+                                       Wins=("Won", "sum"), Spend=("Cost (USD)", "sum")).reindex(qorder)
+        qt["Win rate"] = qt["Wins"] / qt["Entries"]
+        qt["Cost per win"] = (qt["Spend"] / qt["Wins"]).where(qt["Wins"] > 0)
+        qt["Spend"] *= FX
+        qt["Cost per win"] *= FX
+        qt["Δ Wins"] = qt["Wins"].diff()
+        qt["Δ Win rate (pts)"] = (qt["Win rate"].diff() * 100).round(0)
+        qt["Δ Spend %"] = qt["Spend"].pct_change() * 100
+        qt["Δ Cost/win %"] = qt["Cost per win"].pct_change() * 100
+        cur, prev = qt.iloc[-1], qt.iloc[-2]
+
+        def arrow(v, good_up=True, pct=False, pts=False):
+            if pd.isna(v) or v == 0:
+                return "no change"
+            up = v > 0
+            sym = "▲" if up else "▼"
+            unit = "%" if pct else (" pts" if pts else "")
+            return f"{sym} {abs(v):,.0f}{unit} vs {qorder[-2]}"
+        mini_cards([
+            (f"Wins · {qorder[-1]}", cu(int(cur["Wins"])), arrow(cur["Δ Wins"]), GOLD),
+            (f"Win rate · {qorder[-1]}", f"{cur['Win rate']:.0%}", arrow(cur["Δ Win rate (pts)"], pts=True), "#0ea99b"),
+            (f"Spend · {qorder[-1]}", money(cur["Spend"] / FX), arrow(cur["Δ Spend %"], pct=True), "#7c6ff0"),
+            (f"Cost per win · {qorder[-1]}", money(cur["Cost per win"] / FX, 0) if pd.notna(cur["Cost per win"]) else "–",
+             arrow(cur["Δ Cost/win %"], pct=True), "#ef5da8"),
+        ])
+        with st.container(border=True):
+            fig = make_subplots(specs=[[{"secondary_y": True}]])
+            wb = dq.groupby(["Quarter", "BU"], as_index=False)["Won"].sum()
+            for bu in sorted(wb["BU"].unique(), key=str.lower):
+                w = wb[wb["BU"] == bu].set_index("Quarter").reindex(qorder)["Won"].fillna(0)
+                fig.add_bar(x=qorder, y=w, name=bu, marker_color=COLORS.get(bu, "#8A92A6"), secondary_y=False)
+            fig.add_scatter(x=qorder, y=qt["Win rate"], name="Win rate", mode="lines+markers+text",
+                            text=[f"{v:.0%}" for v in qt["Win rate"]], textposition="top center",
+                            line=dict(color="#0E1A3A", width=3), marker=dict(size=9), secondary_y=True)
+            fig.update_layout(barmode="stack", title="Wins by BU and win rate, quarter by quarter")
+            fig.update_yaxes(title_text="Wins", secondary_y=False)
+            fig.update_yaxes(title_text="Win rate", tickformat=".0%", range=[0, 1.15], secondary_y=True, showgrid=False)
+            chart(fig, 380)
+        show_df(qt.reset_index(), hide_index=True, width="stretch", column_config={
+            "Win rate": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
+            "Spend": st.column_config.NumberColumn(f"Spend ({currency})", format="localized"),
+            "Cost per win": st.column_config.NumberColumn(f"Cost/win ({currency})", format="localized"),
+            "Δ Wins": st.column_config.NumberColumn(format="%+d"),
+            "Δ Win rate (pts)": st.column_config.NumberColumn(format="%+d"),
+            "Δ Spend %": st.column_config.NumberColumn(format="%+.0f%%"),
+            "Δ Cost/win %": st.column_config.NumberColumn(format="%+.0f%%")})
+        bq = dq.pivot_table(index="BU", columns="Quarter", values="Won", aggfunc="sum", fill_value=0)
+        bq = bq[[q for q in qorder if q in bq.columns]]
+        bq[f"Change {qorder[-2]} → {qorder[-1]}"] = bq[qorder[-1]] - bq[qorder[-2]]
+        st.markdown("**Wins by BU, quarter by quarter**")
+        show_df(bq.sort_values(qorder[-1], ascending=False).reset_index(), hide_index=True, width="stretch",
+                column_config={f"Change {qorder[-2]} → {qorder[-1]}": st.column_config.NumberColumn(format="%+d")})
+        st.markdown("**Awards declared each quarter**")
+        for q in reversed(qorder):
+            aq = dq[dq["Quarter"] == q].groupby("Award", as_index=False)[["Submissions", "Won"]].sum().sort_values("Won", ascending=False)
+            with st.expander(f"{q} · {int(aq['Won'].sum())} wins from {int(aq['Submissions'].sum())} entries · {len(aq)} programs"):
+                for a, sbm, w in aq[["Award", "Submissions", "Won"]].values:
+                    st.markdown(f"- **{a}** — {int(w)} of {int(sbm)} won")
+    st.divider()
+    st.markdown("#### Compare any two quarters")
     qs = [x for x in quarters_all if x in df["Quarter"].unique()]
     dated = [x for x in qs if x != "Unassigned"]
     if len(qs) < 2:
@@ -1739,10 +1866,45 @@ with t_intel:
                         for n in up_names]) if up_names else pd.DataFrame()
 
     # ---- sub-navigation ----------------------------------------------------
-    view = st.segmented_control(
-        "View", ["Analyst brief", "Award scorecard", "BU priorities", "Case studies", "Competitors",
-                 "Cost optimisation", "Playbook"], default="Analyst brief", key="intel_view",
-        label_visibility="collapsed") or "Analyst brief"
+    INTEL_HELP = {
+        "Analyst brief": "**What it is:** an automatic analyst summary of every declared award.\n\n"
+                         "- It rewrites itself whenever you update **Won**, **Status** or **Cost** in the sheet and click *Refresh data*.\n"
+                         "- **Double down / Pause / Be selective** come from the Award scorecard.\n"
+                         "- *Re-enter* clients come from the Case Studies columns and the **Campaigns** tab.\n"
+                         "- Use the sidebar filters (e.g. one BU) to get a brief for just that slice.",
+        "Award scorecard": "**What it is:** a 0–100 score and a verdict for every declared award.\n\n"
+                           "- **Score** = win rate (55) + cost per win vs average (30) + number of entries (15).\n"
+                           "- **Verdicts:** Double down 70+, Keep 50–69, Be selective 30–49, Pause below 30 or no wins.\n"
+                           "- In the bubble chart, **bottom-right is best** (high win rate, low cost per win); bigger bubble = more entries.\n"
+                           "- Ticked *<3 entries* means the verdict is provisional.",
+        "BU priorities": "**What it is:** a plan for one business unit.\n\n"
+                         "- Pick the BU in the dropdown.\n"
+                         "- The four cards sort that BU's awards into Double down, Keep, Be selective and Pause.\n"
+                         "- **Next-cycle plan** judges each upcoming award by how that organiser has gone for us before. "
+                         "Write *not relevant* in the Upcoming tab's BU Interest column to mark an award **Skip**.",
+        "Case studies": "**What it is:** which client case studies to re-enter, rework or retire.\n\n"
+                        "- Win rate uses the Case Studies Submitted / Won columns.\n"
+                        "- **Campaign** comes from the sheet's **Campaigns** tab: set Ongoing or Ended for each client.\n"
+                        "- **Target next** lists upcoming awards from organisers where that client has already won.",
+        "Competitors": "**What it is:** who won the awards we lost, what set them apart and our next move.\n\n"
+                       "- Content comes from the sheet's **Competitors** tab, so anyone can edit or add rows.\n"
+                       "- *Our result* is calculated live from the Entries tab.\n"
+                       "- After a new result, ask Claude in chat to research the winners and update this tab.",
+        "Cost optimisation": "**What it is:** where the money goes and how to spend it better.\n\n"
+                             "- *Spend by verdict* shows how much goes to awards we should pause.\n"
+                             "- *Cost per win by BU*: bars above the dotted line cost more than average.\n"
+                             "- Use the **Reallocation simulator** to test moving budget (its own ⓘ explains the sliders).",
+        "Playbook": "**What it is:** the rules for deciding and writing entries.\n\n"
+                    "- Run every entry through the **10-point gate**; submit only at 8+.\n"
+                    "- The calendar at the bottom reads the **Upcoming** tab and Upcoming rows in Entries.",
+    }
+    vc1, vc2 = st.columns([0.86, 0.14], vertical_alignment="center")
+    with vc1:
+        view = st.segmented_control(
+            "View", list(INTEL_HELP), default="Analyst brief", key="intel_view",
+            label_visibility="collapsed") or "Analyst brief"
+    with vc2:
+        how_to(INTEL_HELP[view], "How to use")
     st.caption(f"Scores re-calculate from the Google Sheet every refresh · {len(sc)} declared programs · "
                f"portfolio win rate {port_rate:.0%} · average ${port_cpw:,.0f} per win")
 
@@ -1952,7 +2114,22 @@ with t_intel:
             fig.add_hline(y=port_cpw, line_dash="dot", line_color="#8A92A6", annotation_text="portfolio avg")
             chart(fig.update_layout(showlegend=False), 330)
 
-        section("Reallocation simulator", "Move budget from weak stages to strong ones and see the projected effect")
+        sh1, sh2 = st.columns([0.86, 0.14], vertical_alignment="bottom")
+        with sh1:
+            section("Reallocation simulator", "Move budget from weak stages to strong ones and see the projected effect")
+        with sh2:
+            how_to("**What it does:** estimates what happens if you move entry budget from weak awards "
+                   "(*Pause* and *Be selective*) to strong ones (*Double down* and *Keep*).\n\n"
+                   "**Slider 1 – How well extra entries convert:** extra entries are usually your second-best case studies, "
+                   "so they win less often than today's. *Realistic (70%)* assumes they win at 70% of today's rate in strong awards.\n\n"
+                   "**Slider 2 – Share of spend to move:** 50% means half of the money spent on weak awards is moved.\n\n"
+                   "**Reading the cards:**\n"
+                   "- *Budget moved* – dollars shifted (anything strong awards can't absorb is shown as savings).\n"
+                   "- *Extra entries* – how many more entries that money buys in strong awards.\n"
+                   "- *Net wins* – wins gained minus wins given up by cutting weak entries.\n"
+                   "- *New cost per win* – what each win would cost after the move.\n\n"
+                   "It is a planning estimate, not a guarantee: strong awards have a limited number of relevant categories.",
+                   "How to use")
         weak = sv[sv["Verdict"].isin(["Pause", "Be selective"])]["Spend"].sum()
         strong = sc[sc["Verdict"].isin(["Double down", "Keep"])]
         strong_cpe = strong["Cost"].sum() / strong["Submissions"].sum() if strong["Submissions"].sum() else 0
