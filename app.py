@@ -655,7 +655,7 @@ if df.empty:
 # Core numbers
 # ----------------------------------------------------------------------------
 declared = df[df["Status"] == "Declared"]
-total_subs = int(df["Submissions"].sum())
+total_subs = int(df.loc[df["Status"] != "Upcoming", "Submissions"].sum())  # planned entries are not submissions yet
 declared_subs = int(declared["Submissions"].sum())
 won = int(df["Won"].sum())
 spend = float(df["Cost (USD)"].sum())
@@ -694,8 +694,75 @@ SPARKS = "".join(f'<i class="spk" style="left:{x}%;animation-delay:{d}s;animatio
 podium = (f'<div class="podium">{SPARKS}<div class="pt">Most awards won</div><div class="prow">{podium_cols}</div></div>'
           if top else "")
 
-lede = (f"{cu(won)} awards won from {cu(declared_subs)} declared entries"
-        if declared_subs else f"{cu(total_subs)} submissions in progress")
+TODAY = pd.Timestamp(datetime.now().date())
+
+
+def deadline_text(d):
+    """(short countdown, date string, days) for an upcoming deadline."""
+    if pd.isna(d):
+        return "No deadline set", "", None
+    days = (d - TODAY).days
+    when = ("Due today" if days == 0 else f"Due in {days} day{'s' if days != 1 else ''}" if days > 0
+            else f"Deadline passed {-days} day{'s' if days != -1 else ''} ago")
+    return when, d.strftime("%d %b %Y"), days
+
+
+def upcoming_cards(up: pd.DataFrame) -> str:
+    cards = ""
+    for award, g in up.groupby("Award"):
+        when, date_s, days = deadline_text(g["Submission Date"].min())
+        note = "; ".join(sorted({n for n in g["Notes"] if n}))
+        bus = ", ".join(sorted(b for b in g["BU"].unique()))
+        bus = "to be confirmed" if bus.upper() in {"TBD", "UNASSIGNED", ""} else bus
+        color = "#ef5da8" if (days is not None and days < 0) else "#f2a53c"
+        planned = int(g["Submissions"].sum())
+        when = when + (f" · {planned} planned entr{'y' if planned == 1 else 'ies'}" if planned else "")
+        cards += (f'<div class="k" style="--c:{color}"><div class="l">{esc(when)}</div>'
+                  f'<div class="v" style="font-size:16px;white-space:normal">{esc(award)}</div>'
+                  f'<div class="s">{esc(date_s) + " · " if date_s else ""}BU: {esc(bus)}'
+                  f'{" · " + esc(note) if note else ""}</div></div>')
+    return (COMMON_HTML_CSS + '<style>.kgrid-wide{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));}</style>'
+            + f'<div class="kgrid kgrid-wide">{cards}</div>')
+
+
+upcoming_df = df[df["Status"] == "Upcoming"]
+only_upcoming = (not df.empty) and bool((df["Status"] == "Upcoming").all())
+if only_upcoming:
+    _nd = upcoming_df["Submission Date"].dropna()
+    next_row = upcoming_df.loc[_nd.idxmin()] if len(_nd) else upcoming_df.iloc[0]
+    nx_when, nx_date, nx_days = deadline_text(next_row["Submission Date"])
+    nx_bus = ", ".join(sorted(upcoming_df["BU"].unique()))
+    nx_bus = "To be confirmed" if nx_bus.upper() in {"TBD", "UNASSIGNED"} else nx_bus
+
+if declared_subs:
+    lede = f"{cu(won)} awards won from {cu(declared_subs)} declared entries"
+elif total_subs:
+    lede = f"{cu(total_subs)} submissions awaiting results"
+elif only_upcoming:
+    lede = f"{cu(upcoming_programs)} upcoming award program{'s' if upcoming_programs != 1 else ''}"
+else:
+    lede = "No entries match these filters"
+
+planned_n = int(upcoming_df["Submissions"].sum())
+if only_upcoming:
+    hero_stats = (f'<div><span class="hsv">{esc(nx_date or "Not set")}</span><span class="hsl">next deadline</span></div>'
+                  f'<div><span class="hsv">{esc(nx_bus)}</span><span class="hsl">business units</span></div>'
+                  f'<div><span class="hsv">{cu(planned_n)}</span><span class="hsl">planned entr{"y" if planned_n == 1 else "ies"}</span></div>')
+    overdue = nx_days is not None and nx_days < 0
+    big = "–" if nx_days is None else str(abs(nx_days))
+    unit = ("no date in the sheet" if nx_days is None else "days overdue" if overdue
+            else "days to go" if nx_days != 1 else "day to go")
+    podium = (f'<div class="nxp{" late" if overdue else ""}"><div class="pt">Next deadline</div>'
+              f'<div class="nx-big">{big}</div><div class="nx-unit">{unit}</div>'
+              f'<div class="nx-name">{esc(next_row["Award"])}</div>'
+              f'{"<div class=nx-tip>Submitted already? Change its Status to Pending in the sheet.</div>" if overdue else ""}</div>')
+else:
+    _up_txt = f" · {upcoming_programs} upcoming" if upcoming_programs else ""
+    hero_stats = (
+        f'<div><span class="hsv">{cu(win_rate * 100, 0, suf="%")}</span><span class="hsl">win rate on declared</span></div>'
+        f'<div><span class="hsv">{cu(spend * FX, 0, pre=SYM, loc=LOC)}</span><span class="hsl">total spend</span></div>'
+        f'<div><span class="hsv">{cu(cost_per_win * FX, 0, pre=SYM, loc=LOC)}</span><span class="hsl">cost per award won</span></div>'
+        f'<div><span class="hsv">{cu(programs)}</span><span class="hsl">award programs entered{_up_txt}</span></div>')
 hero = f"""
 <style>
 .hero {{position:relative; display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:28px;
@@ -761,6 +828,15 @@ hero = f"""
 .pb i {{position:absolute; top:10px; left:50%; transform:translateX(-50%); width:26px; height:26px; border-radius:50%;
   background:var(--m); color:#0E1A3A; font-style:normal; font-weight:800; font-size:13px;
   display:flex; align-items:center; justify-content:center; font-family:'Sora',sans-serif;}}
+.nxp {{position:relative; z-index:1; align-self:center; justify-self:center; text-align:center; padding:22px 26px 24px;
+  margin-bottom:24px; border-radius:18px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12);
+  min-width:240px; max-width:340px; animation:fadeUp .8s cubic-bezier(.2,.8,.2,1) .2s both;}}
+.nxp .pt {{margin-bottom:6px;}}
+.nx-big {{font-family:'Sora','Segoe UI',sans-serif; font-size:64px; font-weight:700; line-height:1; color:{GOLD};}}
+.nxp.late .nx-big {{color:#FF8FB8;}}
+.nx-unit {{font-size:13px; color:#C3CCE0; margin-top:4px;}}
+.nx-name {{font-family:'Sora','Segoe UI',sans-serif; font-size:15px; font-weight:600; color:#fff; margin-top:14px; line-height:1.3;}}
+.nx-tip {{font-size:12px; color:#AEB8D0; margin-top:10px; padding-top:10px; border-top:1px solid rgba(255,255,255,.1);}}
 @keyframes rise {{from {{transform:scaleY(0); opacity:.3;}} to {{transform:scaleY(1); opacity:1;}}}}
 @media (prefers-reduced-motion: reduce) {{ .pb, .live i, .aur, .hero::after, .hh .cu, .hs > div, .beam, .spk,
   .pc.first .pb i {{animation:none !important;}} .spk {{display:none;}} .hh .cu {{background-position:0 0;}} }}
@@ -772,12 +848,7 @@ hero = f"""
     <span class="live"><i></i>{'Live from Google Sheets' if source != '__local__' else 'Sample data'} · as of {datetime.now():%d %b %Y}</span>
     <div class="ht">{esc(settings['title'])}</div>
     <h1 class="hh">{lede}</h1>
-    <div class="hs">
-      <div><span class="hsv">{cu(win_rate * 100, 0, suf='%')}</span><span class="hsl">win rate on declared</span></div>
-      <div><span class="hsv">{cu(spend * FX, 0, pre=SYM, loc=LOC)}</span><span class="hsl">total spend</span></div>
-      <div><span class="hsv">{cu(cost_per_win * FX, 0, pre=SYM, loc=LOC)}</span><span class="hsl">cost per award won</span></div>
-      <div><span class="hsv">{cu(programs)}</span><span class="hsl">award programs entered{f" · {upcoming_programs} upcoming" if upcoming_programs else ""}</span></div>
-    </div>
+    <div class="hs">{hero_stats}</div>
   </div>
   {podium}
 </div>
@@ -914,15 +985,51 @@ cards = [
              f'<div class="alt"><span>All spend ÷ wins</span><b>{money(all_in_cost_per_win, 2)}</b></div>'
              f'<div class="alt" style="margin-top:6px"><span>Per entry</span><b>{money(per_entry, 0)}</b></div>'),
 ]
-html_block(KPI_CSS + f'<div class="kx">{"".join(cards)}</div>', COUNT_UP_JS)
+if only_upcoming:
+    section("Upcoming award programs", "Not submitted yet, so planned entries don’t count towards submissions, wins or spend")
+    html_block(upcoming_cards(upcoming_df))
+    st.info("Charts and tables appear once entries are submitted. To see them, clear the Status filter "
+            "or add Declared or Pending.", icon=":material/insights:")
+    st.stop()
+else:
+    html_block(KPI_CSS + f'<div class="kx">{"".join(cards)}</div>', COUNT_UP_JS)
+    if not upcoming_df.empty:
+        items = ""
+        for award, g in upcoming_df.groupby("Award"):
+            when, date_s, days = deadline_text(g["Submission Date"].min())
+            planned = int(g["Submissions"].sum())
+            bus = ", ".join(sorted(b for b in g["BU"].unique()))
+            bus = "BUs to be confirmed" if bus.upper() in {"TBD", "UNASSIGNED"} else bus
+            late = days is not None and days < 0
+            planned_txt = f"{planned} planned entr{'y' if planned == 1 else 'ies'}" if planned else ""
+            items += (f'<div class="cu-item"><div class="cu-name">{esc(award)}</div>'
+                      f'<div class="cu-meta"><span class="cu-pill{" late" if late else ""}">{esc(when)}</span>'
+                      f'{f"<span>{esc(date_s)}</span>" if date_s else ""}'
+                      f'{f"<span>{planned_txt}</span>" if planned_txt else ""}'
+                      f'<span>{esc(bus)}</span></div></div>')
+        html_block("""<style>
+.cu-wrap {display:flex; align-items:stretch; gap:14px; background:linear-gradient(100deg,#FFF8EA,#FFFFFF 60%);
+  border:1px solid #F3DFB4; border-radius:14px; padding:12px 16px; margin:2px 0 6px; flex-wrap:wrap;}
+.cu-tag {display:flex; align-items:center; gap:8px; font-family:'Sora','Segoe UI',sans-serif; font-weight:700;
+  font-size:13px; color:#7A5408; white-space:nowrap; padding-right:14px; border-right:1px solid #F3DFB4;}
+.cu-tag i {width:8px; height:8px; border-radius:50%; background:#E8B44A; animation:cuPulse 2s infinite;}
+.cu-list {display:flex; flex-wrap:wrap; gap:10px 26px; flex:1; min-width:0;}
+.cu-item {min-width:0;}
+.cu-name {font-weight:700; color:#0E1A3A; font-size:14px;}
+.cu-meta {display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:#6A7389; margin-top:3px; align-items:center;}
+.cu-pill {font-weight:600; color:#8A5A0B; background:#FDF1DE; padding:1px 8px; border-radius:999px;}
+.cu-pill.late {color:#A3185A; background:#FDE4EF;}
+@keyframes cuPulse {0%{box-shadow:0 0 0 0 rgba(232,180,74,.6)}70%{box-shadow:0 0 0 7px rgba(232,180,74,0)}100%{box-shadow:0 0 0 0 rgba(232,180,74,0)}}
+@media (prefers-reduced-motion: reduce){ .cu-tag i {animation:none;} }
+</style>""" + f'<div class="cu-wrap"><div class="cu-tag"><i></i>Coming up</div><div class="cu-list">{items}</div></div>')
 
 if data_warnings:
     with st.expander(f"{len(data_warnings)} data note(s) to fix in the Google Sheet", icon=":material/info:"):
         for w in data_warnings:
             st.markdown(f"- {w}")
 
-t_over, t_award, t_bu, t_q, t_client, t_pipe, t_custom, t_data = st.tabs(
-    ["Overview", "Awards", "Business units", "Quarters", "Clients", "Pipeline", "Build your own", "Data"])
+t_over, t_intel, t_award, t_bu, t_q, t_client, t_pipe, t_custom, t_data = st.tabs(
+    ["Overview", "✦ Intelligence", "Awards", "Business units", "Quarters", "Clients", "Pipeline", "Build your own", "Data"])
 
 # ----------------------------------------------------------------------------
 # Overview
@@ -1295,23 +1402,7 @@ with t_pipe:
     up = df[df["Status"] == "Upcoming"]
     if not up.empty:
         section("Upcoming submissions")
-        cards = ""
-        for award, g in up.groupby("Award"):
-            d = g["Submission Date"].min()
-            if pd.notna(d):
-                days = (d - today).days
-                when = "Due today" if days == 0 else (f"Due in {days} day{'s' if days != 1 else ''}" if days > 0
-                                                      else f"Deadline passed {-days} day(s) ago")
-                date_s = d.strftime("%d %b %Y")
-            else:
-                when, date_s = "No deadline set", ""
-            note = "; ".join(sorted({n for n in g["Notes"] if n}))
-            bus = ", ".join(sorted(b for b in g["BU"].unique()))
-            cards += (f'<div class="k" style="--c:#f2a53c"><div class="l">{esc(when)}</div>'
-                      f'<div class="v" style="font-size:16px;white-space:normal">{esc(award)}</div>'
-                      f'<div class="s">{esc(date_s)} · BU: {esc(bus)}{" · " + esc(note) if note else ""}</div></div>')
-        html_block(COMMON_HTML_CSS + '<style>.kgrid-wide{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));}</style>'
-                   + f'<div class="kgrid kgrid-wide">{cards}</div>')
+        html_block(upcoming_cards(up))
     pe = df[df["Status"] == "Pending"]
     section("Submitted, awaiting results", f"{int(pe['Submissions'].sum())} submissions across {pe['Award'].nunique()} programs")
     if pe.empty:
@@ -1402,3 +1493,525 @@ with t_data:
     })
     st.download_button("Download filtered data (CSV)", show.to_csv(index=False).encode(), "awards_filtered.csv",
                        "text/csv", icon=":material/download:")
+
+# ============================================================================
+# AWARDS INTELLIGENCE ENGINE
+# Re-scores every award from the sheet each time a result is logged.
+# Reads optional tabs: "Competitors" (research) and "Campaigns" (client status).
+# ============================================================================
+VERDICT_COLORS = {"Double down": "#0ea99b", "Keep": "#3b8fd6", "Be selective": "#f2a53c", "Pause": "#ef5da8"}
+VERDICT_ORDER = ["Double down", "Keep", "Be selective", "Pause"]
+VERDICT_ACTION = {
+    "Double down": "Enter again with more case studies; this stage reliably converts.",
+    "Keep": "Re-enter with the same number of entries and only proven case studies.",
+    "Be selective": "Cut entries to the 1–2 strongest case studies with hard business results.",
+    "Pause": "Skip next cycle, or enter one flagship case only if the category fit is clear.",
+}
+
+# Organiser families let the engine predict how an upcoming award will go
+FAMILY_RULES = [
+    ("e4m", ["e4m", "exchange4media"]), ("Adgully", ["adgully", "digixx"]),
+    ("Agency Reporter", ["agency reporter", "agencyreporter"]), ("ET (Economic Times)", ["et brand", "et martech", "et "]),
+    ("MMA SMARTIES", ["smarties", "mma "]), ("MARKETECH APAC", ["marketech"]), ("Marketing-Interactive", ["marketing excellence"]),
+    ("afaqs!", ["afaqs"]), ("IAMAI", ["iamai"]), ("Storyboard18", ["storyboard18"]),
+]
+
+
+def award_family(name: str) -> str:
+    n = f" {str(name).lower()} "
+    for fam, keys in FAMILY_RULES:
+        if any(k in n for k in keys):
+            return fam
+    return "Other"
+
+
+# Research the engine starts with (sourced Dec 2026). Overridden by a "Competitors" tab in the sheet.
+DEFAULT_COMPETITORS = [
+    dict(Award="MMA SMARTIES, India", Year="2026",
+         Winners="Best in Show: Titan with Amazon Ads. Advertiser of the Year: L'Oréal India. Enabling Technology: Logy.AI.",
+         Agencies="Wavemaker India led the medal tally; EssenceMediacom and Mindshare close behind. Amazon Ads took the most Gold credits.",
+         Distinguisher="Judges rewarded measurable business impact over creativity; winners linked strategy, execution and hard results, often pairing AI with commerce or first-party data.",
+         Gap="Our entries were platform-led case studies without brand-side business KPIs (sales, share, ROI), so they could not compete with brand + agency entries.",
+         Action="Cut to 3–4 entries. Co-enter with the brand and its media agency, lead with sales or brand-lift proof, and put one flagship case into Enabling Technology.",
+         Source="https://www.freepressjournal.in/press-release/smarties-india-2026-top-wins-spread-across-non-cpg-categories-titan-takes-best-in-show"),
+    dict(Award="MMA SMARTIES, Indonesia", Year="2026",
+         Winners="Best in Show: OBH Combi. Advertiser of the Year: Unilever Indonesia. Tech Enabler: InMobi Advertising.",
+         Agencies="WPP Media (holding), Ogilvy (creative), Mindshare Indonesia (media), M+C Saatchi Performance (independent).",
+         Distinguisher="Entries were scored on strategy, execution, results and creative as one connected story; the winning tech enabler was a direct ad-tech competitor.",
+         Gap="A competitor (InMobi) won the tech-enabler slot we should target; our 8 entries spread thin across brand categories.",
+         Action="Enter the Tech Enabler category with one mediasmart or Ultra Iris case backed by client results, partnered with the local media agency.",
+         Source="https://www.fortuneidn.com/business/mma-indonesia-umumkan-pemenang-smarties-indonesia-awards-2026-00-3bbtz-xkjf2g"),
+    dict(Award="ET MARTECH+ Awards", Year="2026",
+         Winners="MoEngage named MarTech Solution Provider of the Year again.",
+         Agencies="Customer-engagement and CRM platforms dominate the solution-provider categories.",
+         Distinguisher="The jury favours customer-engagement / lifecycle marketing technology with retention and CRM outcomes.",
+         Gap="Ad-tech user-acquisition stories are a weak fit for a martech jury, which explains 0 of 4.",
+         Action="Pause, or enter only an ad-tech-specific category with one strong case.",
+         Source="https://www.moengage.com/blog/moengage-named-martech-solution-provider-of-the-year-et-martech-awards-2026/"),
+    dict(Award="ET Brand Equity DG+ Awards", Year="2026",
+         Winners="JioStar won 20 awards; Campaign of the Year: Kingfisher's Good Times Hangout. Google led brand wins with five.",
+         Agencies="Publishers and big platforms (JioStar, Google, OpenAI) took most metals; WPP and OMD appear on winning work.",
+         Distinguisher="Big, culturally visible campaigns tied to live moments (IPL, AI launches) with publisher partnerships.",
+         Gap="We won 4 of 11 but at about $894 per win, roughly double the portfolio average; Appnext went 0 of 2.",
+         Action="Keep Newton and mediasmart's strongest client cases; drop Appnext entries here.",
+         Source="https://indiantelevision.com/mam/jiostar-wins-20-awards-at-et-digiplus-awards-with-kingfishers-good-times-hangout-named-digital-campaign-of-the-year/"),
+    dict(Award="e4m IDMA 2026 | Indian Digital Marketing Awards", Year="2026",
+         Winners="UltraTech: Advertiser of the Year. Wavemaker India: Agency of the Year. Mother Dairy & Omnicom Media won Silver.",
+         Agencies="Mindshare India won 24 metals; holding-company media agencies dominate.",
+         Distinguisher="Strategy plus creativity plus data-driven execution with measurable business outcomes, usually entered by the brand's agency.",
+         Gap="Our client Mother Dairy won here through its agency, not through us: the same campaign earned credit elsewhere.",
+         Action="Coordinate joint entries with each client's media agency so the platform is credited; enter fewer, stronger cases.",
+         Source="https://e4mevents.com/idma-2026/e4m-idma-2026-mother-dairy-and-omnicom-media-win-silver-metal-92.html"),
+    dict(Award="e4m Mobile Awards The Maddies 2026", Year="2026",
+         Winners="Mindshare India: Agency of the Year (35 metals). UltraTech Cement: Mobile Marketer of the Year.",
+         Agencies="Mindshare, EssenceMediacom and Wavemaker India led the tally.",
+         Distinguisher="Mobile-first execution with clear performance metrics.",
+         Gap="Good conversion (7 of 15) but mDSP went 0 of 1.",
+         Action="Keep. Lead with mobile performance proof; mediasmart and Appnext cases convert best.",
+         Source="https://www.exchange4media.com/marketing-news/the-maddies-2026-big-wins-for-mindshare-india-and-ultratech-cement-160857.html"),
+    dict(Award="Marketing Excellence Awards Indonesia", Year="2026",
+         Winners="Telkomsel took 8 awards (reported by Bisnis.com). BCA had been Marketer of the Year three years running.",
+         Agencies="Large local brands with their lead agencies.",
+         Distinguisher="Big local brands entering many categories with integrated, brand-led work.",
+         Gap="1 of 6 at $1,194 per win, the most expensive win in the portfolio.",
+         Action="Be selective: one or two Polytron-style cases with clear results only.",
+         Source="https://market.bisnis.com/read/20261028/192/2016395/telkomsel-borong-8-marketing-excellence-awards-2026"),
+]
+
+
+def norm_client(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(s).lower())
+
+
+def score_awards(d: pd.DataFrame, keys: list, portfolio_cpw: float) -> pd.DataFrame:
+    """Score 0–100 = win rate (55) + cost per win vs portfolio average (30) + sample size (15)."""
+    g = d.groupby(keys).agg(Submissions=("Submissions", "sum"), Won=("Won", "sum"), Cost=("Cost (USD)", "sum")).reset_index()
+    g = g[g["Submissions"] > 0].copy()
+    g["Win rate"] = g["Won"] / g["Submissions"]
+    g["Cost per win"] = (g["Cost"] / g["Won"]).where(g["Won"] > 0)
+    eff = (portfolio_cpw / g["Cost per win"]).clip(upper=1.5).fillna(0) / 1.5 if portfolio_cpw else 0
+    g["Score"] = (g["Win rate"] * 55 + eff * 30 + (g["Submissions"] / 10).clip(upper=1) * 15).round(0)
+    g["Verdict"] = pd.cut(g["Score"], [-1, 29.99, 49.99, 69.99, 101], labels=VERDICT_ORDER[::-1]).astype(str)
+    g.loc[g["Won"] == 0, "Verdict"] = "Pause"
+    g["Small sample"] = g["Submissions"] < 3
+    return g.sort_values(["Score", "Won"], ascending=False)
+
+
+def read_optional_tab(name: str) -> pd.DataFrame | None:
+    t = find_tab(tabs, name)
+    if t is None or t.empty:
+        return None
+    t = t.copy()
+    t.columns = [str(c).strip() for c in t.columns]
+    return t.fillna("").astype(str)
+
+
+INTEL_CSS = """<style>
+.ib {background:linear-gradient(135deg,#0E1A3A,#1C346A); color:#fff; border-radius:16px; padding:20px 22px; margin-bottom:6px;}
+.ib h3 {font-family:'Sora','Segoe UI',sans-serif; font-size:18px; margin:0 0 10px; color:#fff;}
+.ib ul {margin:0; padding-left:18px;} .ib li {margin:6px 0; color:#DCE3F2; font-size:14px; line-height:1.5;}
+.ib b {color:#E8B44A;}
+.vc {display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:12px;}
+.vk {background:#fff; border:1px solid #E4E8EF; border-radius:14px; padding:14px 16px; border-top:4px solid var(--c);}
+.vk .t {font-family:'Sora','Segoe UI',sans-serif; font-weight:700; color:#0E1A3A; font-size:15px;}
+.vk .n {font-size:12px; color:#6A7389; margin:2px 0 8px;}
+.vk .a {font-size:12.5px; color:#3B4560; line-height:1.45; margin-bottom:8px;}
+.vk ul {margin:0; padding-left:16px;} .vk li {font-size:12.5px; color:#1D2740; margin:3px 0;}
+.cc {background:#fff; border:1px solid #E4E8EF; border-radius:14px; padding:16px 18px; margin-bottom:12px;}
+.cc .h {display:flex; justify-content:space-between; gap:12px; align-items:baseline; flex-wrap:wrap;}
+.cc .h b {font-family:'Sora','Segoe UI',sans-serif; font-size:15px; color:#0E1A3A;}
+.cc .us {font-size:12.5px; font-weight:600; padding:2px 10px; border-radius:999px; background:#F3F5F9; color:#3B4560;}
+.cc .g {display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px 18px; margin-top:10px;}
+.cc .g div {font-size:13px; color:#1D2740; line-height:1.5;}
+.cc .g span {display:block; font-size:11.5px; font-weight:700; color:#6A7389; text-transform:uppercase; letter-spacing:.04em; margin-bottom:2px;}
+.cc .act {margin-top:10px; padding:10px 12px; background:#FFF8EA; border:1px solid #F3DFB4; border-radius:10px; font-size:13px; color:#5A3E06;}
+.cc a {font-size:12px; color:#0B7F74;}
+.pb2 {background:#fff; border:1px solid #E4E8EF; border-radius:14px; padding:16px 20px; margin-bottom:12px;}
+.pb2 h4 {font-family:'Sora','Segoe UI',sans-serif; font-size:15px; color:#0E1A3A; margin:0 0 8px;}
+.pb2 li, .pb2 p {font-size:13.5px; color:#1D2740; line-height:1.55;}
+</style>"""
+
+
+
+def ai_analyst_brief(context: str, research: bool) -> str:
+    """Optional: ask Claude (with web search) for an analyst brief. Needs anthropic_api_key in secrets."""
+    import anthropic
+    client = anthropic.Anthropic(api_key=secret("anthropic_api_key"))
+    tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 8}] if research else []
+    system = ("You are a senior awards analyst for Affle, an Indian ad-tech group whose business units "
+              "(mediasmart, mDSP, Appnext, Newton, RevX, Ultra Iris) enter marketing awards with client case studies. "
+              "Be specific, numerate and practical. Use short headed sections and bullets. "
+              "If you search, check who won the awards Affle lost this year and what set those winners apart. "
+              "Always end with a prioritised action list and where to cut or move spend.")
+    messages = [{"role": "user", "content": context}]
+    out = []
+    for _ in range(4):  # handle pause_turn on long searches
+        resp = client.messages.create(model=secret("anthropic_model", "claude-sonnet-5-5"), max_tokens=4000,
+                                      system=system, messages=messages, tools=tools)
+        out += [b.text for b in resp.content if getattr(b, "type", "") == "text"]
+        if resp.stop_reason != "pause_turn":
+            break
+        messages = messages + [{"role": "assistant", "content": resp.content}]
+    return "".join(out).strip()
+
+
+with t_intel:
+    html_block(INTEL_CSS)
+    dec = df[(df["Status"] == "Declared") & (df["Submissions"] > 0)].copy()
+    if dec.empty:
+        st.info("The engine needs at least one Declared award. Log results in the sheet (Status = Declared, Won = number of wins).")
+        st.stop()
+
+    port_cpw = dec["Cost (USD)"].sum() / dec["Won"].sum() if dec["Won"].sum() else 0
+    port_rate = dec["Won"].sum() / dec["Submissions"].sum()
+    sc = score_awards(dec, ["Award"], port_cpw)
+    sc_bu = score_awards(dec, ["BU", "Award"], port_cpw)
+    sc["Family"] = sc["Award"].map(award_family)
+    fam = dec.assign(Family=dec["Award"].map(award_family)).groupby("Family").agg(
+        S=("Submissions", "sum"), W=("Won", "sum"), C=("Cost (USD)", "sum"))
+    fam_bu = dec.assign(Family=dec["Award"].map(award_family)).groupby(["Family", "BU"]).agg(
+        S=("Submissions", "sum"), W=("Won", "sum"))
+
+    # ---- clients ----------------------------------------------------------
+    crow = []
+    for _, r in df[df["Status"] != "Upcoming"].iterrows():
+        for nme, n in parse_case_studies(r["Case Studies Submitted"]):
+            crow.append(dict(Key=norm_client(nme), Client=nme, BU=r["BU"], Award=r["Award"], Status=r["Status"], S=n, W=0))
+        for nme, n in parse_case_studies(r["Case Studies Won"]):
+            crow.append(dict(Key=norm_client(nme), Client=nme, BU=r["BU"], Award=r["Award"], Status=r["Status"], S=0, W=n))
+    cl = pd.DataFrame(crow)
+    if not cl.empty:
+        disp = cl.groupby("Key")["Client"].agg(lambda s: s.value_counts().index[0])
+        cl["Client"] = cl["Key"].map(disp)
+        cl["DS"] = cl["S"].where(cl["Status"] == "Declared", 0)
+        cagg = cl.groupby("Client").agg(Entries=("S", "sum"), Declared=("DS", "sum"), Wins=("W", "sum"),
+                                        BUs=("BU", lambda s: ", ".join(sorted(set(s), key=str.lower))),
+                                        WonAt=("Award", lambda s: s.nunique())).reset_index()
+        won_at = cl[cl["W"] > 0].groupby("Client")["Award"].agg(lambda s: sorted(set(s)))
+        cagg["Won at"] = cagg["Client"].map(won_at).apply(lambda v: v if isinstance(v, list) else [])
+        cagg["Win rate"] = (cagg["Wins"] / cagg["Declared"]).where(cagg["Declared"] > 0)
+    else:
+        cagg = pd.DataFrame(columns=["Client", "Entries", "Declared", "Wins", "BUs", "Won at", "Win rate"])
+    camp = read_optional_tab("Campaigns")
+    status_map = {}
+    if camp is not None and "Client" in camp.columns:
+        stc = next((c for c in camp.columns if "status" in c.lower()), None)
+        if stc:
+            status_map = {norm_client(c): s.strip().title() for c, s in zip(camp["Client"], camp[stc]) if s.strip()}
+    cagg["Campaign"] = cagg["Client"].map(lambda c: status_map.get(norm_client(c), "Unknown"))
+
+    # ---- upcoming ----------------------------------------------------------
+    up_names = list(dict.fromkeys(df.loc[df["Status"] == "Upcoming", "Award"].tolist()))
+    up_tab = read_optional_tab("Upcoming")
+    deadlines, interest = {}, {}
+    if up_tab is not None and len(up_tab.columns) >= 2:
+        icol = next((c for c in up_tab.columns if "interest" in c.lower()), None)
+        for i, (a, d) in enumerate(zip(up_tab.iloc[:, 0], up_tab.iloc[:, 1])):
+            if a.strip():
+                deadlines[a.strip()] = " ".join(d.split())
+                if icol:
+                    interest[a.strip()] = " ".join(str(up_tab.iloc[i][icol]).split())
+                if a.strip() not in up_names:
+                    up_names.append(a.strip())
+
+    def upcoming_reco(name: str):
+        note = interest.get(name, "")
+        if re.search(r"not relevant|no interest|skip|not interested", note, re.I):
+            return "Skip", f"BU feedback in the Upcoming tab: {note}", "—"
+        f = award_family(name)
+        if f in fam.index and fam.loc[f, "S"] >= 3:
+            rate = fam.loc[f, "W"] / fam.loc[f, "S"]
+            cpw = fam.loc[f, "C"] / fam.loc[f, "W"] if fam.loc[f, "W"] else None
+            best = (fam_bu.loc[f].assign(r=lambda x: x.W / x.S).query("S >= 1 and W > 0")
+                    .sort_values(["r", "W"], ascending=False).index.tolist()[:3]) if f in fam_bu.index.get_level_values(0) else []
+            if rate >= 0.6:
+                verdict = "Enter"
+            elif rate >= 0.35:
+                verdict = "Enter selectively"
+            else:
+                verdict = "Be cautious"
+            why = (f"{f} awards: {int(fam.loc[f, 'W'])} wins from {int(fam.loc[f, 'S'])} entries ({rate:.0%})"
+                   + (f", ${cpw:,.0f} per win" if cpw else ""))
+            return verdict, why, ", ".join(best) or "—"
+        return "New stage: test", "No track record with this organiser yet. Enter 1–2 of your strongest cases to test it.", "Strongest BU cases"
+
+    upc = pd.DataFrame([dict(Award=n, Deadline=deadlines.get(n, ""), **dict(zip(["Recommendation", "Why", "Lead with"], upcoming_reco(n))))
+                        for n in up_names]) if up_names else pd.DataFrame()
+
+    # ---- sub-navigation ----------------------------------------------------
+    view = st.segmented_control(
+        "View", ["Analyst brief", "Award scorecard", "BU priorities", "Case studies", "Competitors",
+                 "Cost optimisation", "Playbook"], default="Analyst brief", key="intel_view",
+        label_visibility="collapsed") or "Analyst brief"
+    st.caption(f"Scores re-calculate from the Google Sheet every refresh · {len(sc)} declared programs · "
+               f"portfolio win rate {port_rate:.0%} · average ${port_cpw:,.0f} per win")
+
+    # ===== Analyst brief =====================================================
+    if view == "Analyst brief":
+        dd = sc[sc["Verdict"] == "Double down"]
+        pz = sc[sc["Verdict"] == "Pause"]
+        sel = sc[sc["Verdict"] == "Be selective"]
+        pause_spend = pz["Cost"].sum()
+        best_bu = (dec.groupby("BU").agg(S=("Submissions", "sum"), W=("Won", "sum"))
+                   .assign(r=lambda x: x.W / x.S).query("S >= 3").sort_values("r", ascending=False))
+        reentry = cagg[(cagg["Wins"] > 0) & (cagg["Campaign"] != "Ended") & (cagg["Win rate"].fillna(1) >= 0.5)].sort_values(["Wins", "Win rate"], ascending=False)
+        rework = cagg[(cagg["Declared"] >= 3) & (cagg["Wins"] == 0)]
+        bullets = [
+            f"<b>{int(dec['Won'].sum())} wins from {int(dec['Submissions'].sum())} declared entries</b> ({port_rate:.0%}) "
+            f"at ${port_cpw:,.0f} per win across {len(sc)} programs.",
+            ("<b>Double down:</b> " + ", ".join(f"{a} ({int(w)}/{int(s)})" for a, w, s in dd[["Award", "Won", "Submissions"]].head(5).values))
+            if len(dd) else "No award is in Double-down territory yet.",
+            (f"<b>Pause:</b> {', '.join(pz['Award'].head(5))}. These cost ${pause_spend:,.0f} "
+             f"({pause_spend / dec['Cost (USD)'].sum():.0%} of declared spend) for {int(pz['Won'].sum())} win{'' if int(pz['Won'].sum()) == 1 else 's'}.") if len(pz) else
+            "No award needs pausing.",
+            (f"<b>Be selective:</b> {', '.join(sel['Award'].head(4))}. Keep only the strongest 1–2 case studies per BU.") if len(sel) else "",
+            (f"<b>Strongest BU:</b> {best_bu.index[0]} ({best_bu.iloc[0]['r']:.0%} win rate). "
+             f"<b>Weakest:</b> {best_bu.index[-1]} ({best_bu.iloc[-1]['r']:.0%}).") if len(best_bu) >= 2 else "",
+            ("<b>Re-enter these winning case studies:</b> " + ", ".join(reentry["Client"].head(6))
+             + (". Mark campaign status in the Campaigns tab to confirm they're still live." if (reentry["Campaign"] == "Unknown").any() else ".")) if len(reentry) else "",
+            ("<b>Rework or retire:</b> " + ", ".join(rework["Client"].head(6)) + " have 3+ declared entries and no wins.") if len(rework) else "",
+            "<b>Pattern behind our losses:</b> the awards we lost were won by brand + media-agency entries proving business results, "
+            "and tech-enabler slots went to platforms such as InMobi and Amazon Ads. See the Competitors view.",
+        ]
+        if len(upc):
+            go_ = upc[upc["Recommendation"].isin(["Enter", "Enter selectively"])]["Award"].head(4).tolist()
+            bullets.append("<b>Next cycle:</b> " + (("prioritise " + ", ".join(go_) + ". ") if go_ else "") +
+                           "See BU priorities for who should enter what.")
+        html_block(INTEL_CSS + '<div class="ib"><h3>Analyst read-out</h3><ul>' +
+                   "".join(f"<li>{b}</li>" for b in bullets if b) + "</ul></div>")
+
+        st.write("")
+        st.markdown("**Deep-dive brief with live research (Claude)**")
+        if secret("anthropic_api_key"):
+            research = st.toggle("Research competitor winners on the web", value=True)
+            if st.button("Generate analyst brief", icon=":material/auto_awesome:", type="primary"):
+                ctx = ("Affle awards data (declared awards, scored by our engine):\n" +
+                       sc[["Award", "Submissions", "Won", "Cost", "Win rate", "Cost per win", "Score", "Verdict"]].round(2).to_csv(index=False) +
+                       "\nBy BU and award:\n" + sc_bu[["BU", "Award", "Submissions", "Won", "Cost", "Verdict"]].round(2).to_csv(index=False) +
+                       "\nClient case studies:\n" + cagg[["Client", "Entries", "Wins", "BUs", "Campaign"]].to_csv(index=False) +
+                       ("\nUpcoming awards:\n" + upc.to_csv(index=False) if len(upc) else "") +
+                       f"\nToday is {datetime.now():%d %b %Y}. Write: 1) headline, 2) per-BU priorities, 3) where we lose and why vs "
+                       "this year's winners, 4) cost optimisation with $ figures, 5) case studies to re-enter, 6) action list.")
+                with st.spinner("Claude is analysing and researching… (about a minute)"):
+                    try:
+                        st.session_state["ai_brief"] = ai_analyst_brief(ctx, research)
+                    except Exception as e:
+                        st.error(f"Couldn't generate the brief: {e}")
+            if st.session_state.get("ai_brief"):
+                with st.container(border=True):
+                    st.markdown(st.session_state["ai_brief"])
+        else:
+            st.caption("Add `anthropic_api_key = \"…\"` in the app's Secrets to switch on a Claude-written brief that also "
+                       "researches this year's winners on the web. The rule-based read-out above works without it.")
+
+    # ===== Award scorecard ===================================================
+    elif view == "Award scorecard":
+        counts = sc["Verdict"].value_counts()
+        mini_cards([(v, str(int(counts.get(v, 0))), VERDICT_ACTION[v].split(";")[0], VERDICT_COLORS[v]) for v in VERDICT_ORDER])
+        with st.container(border=True):
+            fig = px.scatter(sc, x="Win rate", y="Cost per win", size="Submissions", color="Verdict",
+                             color_discrete_map=VERDICT_COLORS, hover_name="Award", size_max=42,
+                             category_orders={"Verdict": VERDICT_ORDER},
+                             title="Win rate vs cost per win (bubble = entries)")
+            fig.add_hline(y=port_cpw, line_dash="dot", line_color="#8A92A6",
+                          annotation_text=f"avg ${port_cpw:,.0f}/win", annotation_position="top left")
+            fig.update_xaxes(tickformat=".0%", title="Win rate")
+            fig.update_yaxes(title="Cost per win (US$)")
+            chart(fig, 420)
+        tbl = sc[["Award", "Verdict", "Score", "Submissions", "Won", "Win rate", "Cost", "Cost per win", "Small sample"]].copy()
+        tbl["Next step"] = tbl["Verdict"].map(VERDICT_ACTION)
+        show_df(tbl, hide_index=True, width="stretch", column_config={
+            "Award": st.column_config.TextColumn(width="large"),
+            "Score": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d"),
+            "Win rate": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
+            "Cost": st.column_config.NumberColumn("Cost (US$)", format="localized"),
+            "Cost per win": st.column_config.NumberColumn("Cost/win (US$)", format="localized"),
+            "Small sample": st.column_config.CheckboxColumn("<3 entries"),
+            "Next step": st.column_config.TextColumn(width="large")})
+        with st.expander("How the score works"):
+            st.markdown("**Score (0–100)** = win rate × 55 + cost efficiency × 30 + sample size × 15.\n\n"
+                        "- *Cost efficiency* compares the award's cost per win with the portfolio average (capped at 1.5× better).\n"
+                        "- *Sample size* reaches full marks at 10 entries, so one lucky win doesn't look like a sure thing.\n\n"
+                        "**Verdicts:** Double down 70+, Keep 50–69, Be selective 30–49, Pause under 30 or zero wins. "
+                        "Awards with fewer than 3 entries are flagged: treat their verdict as provisional.")
+
+    # ===== BU priorities =====================================================
+    elif view == "BU priorities":
+        bus = sorted(dec["BU"].unique(), key=str.lower)
+        pick = st.selectbox("Business unit", bus, key="intel_bu")
+        b = sc_bu[sc_bu["BU"] == pick]
+        bd = dec[dec["BU"] == pick]
+        bw, bs, bc = bd["Won"].sum(), bd["Submissions"].sum(), bd["Cost (USD)"].sum()
+        mini_cards([("Win rate", f"{bw / bs:.0%}" if bs else "–", f"{int(bw)} wins / {int(bs)} entries", "#0ea99b"),
+                    ("Spend (declared)", money(bc), f"{bc / dec['Cost (USD)'].sum():.0%} of portfolio", "#7c6ff0"),
+                    ("Cost per win", money(bc / bw, 0) if bw else "–", f"portfolio ${port_cpw:,.0f}", "#ef5da8"),
+                    ("Pending", str(int(df[(df.BU == pick) & (df.Status == "Pending")]["Submissions"].sum())), "entries awaiting results", "#f2a53c")])
+        cards = ""
+        for v in VERDICT_ORDER:
+            rows = b[b["Verdict"] == v]
+            items = "".join(f"<li>{esc(a)} — {int(w)}/{int(s)}{' · $' + format(c, ',.0f') + '/win' if pd.notna(c) else ''}</li>"
+                            for a, w, s, c in rows[["Award", "Won", "Submissions", "Cost per win"]].values) or "<li>None</li>"
+            cards += (f'<div class="vk" style="--c:{VERDICT_COLORS[v]}"><div class="t">{v}</div>'
+                      f'<div class="n">{len(rows)} award(s)</div><div class="a">{VERDICT_ACTION[v]}</div><ul>{items}</ul></div>')
+        html_block(INTEL_CSS + f'<div class="vc">{cards}</div>')
+        if len(upc):
+            st.write("")
+            section(f"Next-cycle plan for {pick}", "Upcoming awards, judged on how this organiser has gone for us before")
+            u = upc.copy()
+            u[f"{pick} fit"] = u["Award"].map(lambda a: (
+                lambda f: (f"{int(fam_bu.loc[(f, pick), 'W'])}/{int(fam_bu.loc[(f, pick), 'S'])} with this organiser"
+                           if (f, pick) in fam_bu.index else "No history"))(award_family(a)))
+            show_df(u[["Award", "Deadline", "Recommendation", f"{pick} fit", "Why"]], hide_index=True, width="stretch",
+                    column_config={"Award": st.column_config.TextColumn(width="medium"), "Why": st.column_config.TextColumn(width="large")})
+        ccs = cagg[cagg["BUs"].str.contains(re.escape(pick), case=False, na=False)].sort_values(["Wins", "Entries"], ascending=False)
+        if len(ccs):
+            section(f"{pick} case studies to lead with")
+            show_df(ccs[["Client", "Entries", "Wins", "Win rate", "Campaign"]].head(10), hide_index=True, width="stretch",
+                    column_config={"Win rate": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1)})
+
+    # ===== Case studies ======================================================
+    elif view == "Case studies":
+        if cagg.empty:
+            st.info("Fill the Case Studies Submitted / Won columns in the sheet to unlock this view.")
+        else:
+            def target(r):
+                if r["Wins"] > 0 and r["Campaign"] == "Ended":
+                    return "Archive: campaign ended (use as credential)"
+                if r["Wins"] > 0 and (pd.isna(r["Win rate"]) or r["Win rate"] >= 0.5):
+                    return "Re-enter: proven winner"
+                if r["Wins"] > 0:
+                    return "Re-enter selectively"
+                if r["Declared"] >= 3:
+                    return "Rework story or retire"
+                if r["Declared"] == 0:
+                    return "Awaiting first result"
+                return "Needs stronger proof"
+            cagg["Plan"] = cagg.apply(target, axis=1)
+            fams_won = cl[cl["W"] > 0].assign(F=cl["Award"].map(award_family)).groupby("Client")["F"].agg(lambda s: set(s))
+            cagg["Target next"] = cagg["Client"].map(lambda c: ", ".join(
+                [n for n in up_names if award_family(n) in fams_won.get(c, set())][:3]) or "—")
+            k = cagg["Plan"].value_counts()
+            mini_cards([("Proven winners", str(int(k.get("Re-enter: proven winner", 0))), "re-enter next cycle", "#0ea99b"),
+                        ("Selective", str(int(k.get("Re-enter selectively", 0))), "pick categories carefully", "#3b8fd6"),
+                        ("Rework / retire", str(int(k.get("Rework story or retire", 0))), "3+ entries, no wins", "#ef5da8"),
+                        ("Campaign unknown", str(int((cagg["Campaign"] == "Unknown").sum())), "fill the Campaigns tab", "#f2a53c")])
+            show_df(cagg.sort_values(["Wins", "Entries"], ascending=False)[
+                ["Client", "BUs", "Entries", "Wins", "Win rate", "Campaign", "Plan", "Target next"]],
+                hide_index=True, width="stretch", column_config={
+                    "Win rate": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
+                    "Target next": st.column_config.TextColumn(width="large")})
+            st.caption("**Campaign** comes from the Campaigns tab in the sheet (Client, BU, Campaign status = Ongoing / Ended). "
+                       "Ongoing winners are the best re-entry bets because the jury can see fresh results.")
+
+    # ===== Competitors =======================================================
+    elif view == "Competitors":
+        comp = read_optional_tab("Competitors")
+        if comp is not None and "Award" in comp.columns:
+            alias = {"who won": "Winners", "winners": "Winners", "leading agencies / players": "Agencies", "agencies": "Agencies",
+                     "what set winners apart": "Distinguisher", "distinguisher": "Distinguisher", "our gap": "Gap", "gap": "Gap",
+                     "next move": "Action", "next action": "Action", "action": "Action", "source": "Source", "year": "Year", "award": "Award"}
+            comp = comp.rename(columns={c: alias.get(c.strip().lower(), c) for c in comp.columns})
+            comp_rows = [r for r in comp.to_dict("records") if str(r.get("Award", "")).strip()]
+        else:
+            comp_rows = DEFAULT_COMPETITORS
+        st.caption("Who won where we lost, what set them apart, and our next move. Edit or add rows in the "
+                   "sheet's Competitors tab; the generated brief in Analyst brief can research new winners.")
+        res = sc.set_index("Award")
+        for r in comp_rows:
+            a = r.get("Award", "")
+            us = (f"Our result: {int(res.loc[a, 'Won'])}/{int(res.loc[a, 'Submissions'])} · {res.loc[a, 'Verdict']}"
+                  if a in res.index else "Our result: not declared")
+            src = r.get("Source", "")
+            html_block(INTEL_CSS + f'''<div class="cc"><div class="h"><b>{esc(a)} {esc(r.get("Year", ""))}</b>
+              <span class="us">{esc(us)}</span></div><div class="g">
+              <div><span>Who won</span>{esc(r.get("Winners", ""))}</div>
+              <div><span>Leading agencies / players</span>{esc(r.get("Agencies", ""))}</div>
+              <div><span>What set winners apart</span>{esc(r.get("Distinguisher", ""))}</div>
+              <div><span>Our gap</span>{esc(r.get("Gap", ""))}</div></div>
+              <div class="act"><b>Next move:</b> {esc(r.get("Action", ""))}</div>
+              {f'<a href="{esc(src)}" target="_blank" rel="noopener">Source</a>' if src.startswith("http") else ""}</div>''')
+        html_block(INTEL_CSS + '''<div class="pb2"><h4>The common distinguisher</h4><ul>
+          <li><b>Brand-led entries win.</b> Winners entered with the brand and its media agency and led with business outcomes (sales, share, ROI), not platform features.</li>
+          <li><b>Credit leaks to agencies.</b> Our client work (for example Mother Dairy at IDMA) won through the agency's entry. Joint entries keep Affle on the trophy.</li>
+          <li><b>Tech-enabler categories are our natural lane.</b> InMobi (SMARTIES Indonesia), Logy.AI and Amazon Ads (SMARTIES India) took the platform slots we should contest.</li>
+          <li><b>AI + commerce + first-party data</b> was the 2026 storyline juries rewarded most.</li></ul></div>''')
+
+    # ===== Cost optimisation =================================================
+    elif view == "Cost optimisation":
+        sv = sc.groupby("Verdict").agg(Spend=("Cost", "sum"), Wins=("Won", "sum"), Programs=("Award", "count")).reindex(VERDICT_ORDER).fillna(0).reset_index()
+        sv["Cost per win"] = (sv["Spend"] / sv["Wins"]).where(sv["Wins"] > 0)
+        c1, c2 = st.columns([1.1, 1])
+        with c1.container(border=True):
+            fig = px.bar(sv, x="Verdict", y="Spend", color="Verdict", color_discrete_map=VERDICT_COLORS, text_auto=",.0f",
+                         title="Declared spend by verdict (US$)", labels={"Spend": "US$"})
+            chart(fig.update_layout(showlegend=False), 330)
+        with c2.container(border=True):
+            bcpw = dec.groupby("BU").agg(C=("Cost (USD)", "sum"), W=("Won", "sum")).assign(cpw=lambda x: x.C / x.W.where(x.W > 0)).reset_index()
+            fig = px.bar(bcpw.sort_values("cpw"), x="BU", y="cpw", color="BU", color_discrete_map=COLORS, text_auto=",.0f",
+                         title="Cost per win by BU (US$)", labels={"cpw": "Cost per win"})
+            fig.add_hline(y=port_cpw, line_dash="dot", line_color="#8A92A6", annotation_text="portfolio avg")
+            chart(fig.update_layout(showlegend=False), 330)
+
+        section("Reallocation simulator", "Move budget from weak stages to strong ones and see the projected effect")
+        weak = sv[sv["Verdict"].isin(["Pause", "Be selective"])]["Spend"].sum()
+        strong = sc[sc["Verdict"].isin(["Double down", "Keep"])]
+        strong_cpe = strong["Cost"].sum() / strong["Submissions"].sum() if strong["Submissions"].sum() else 0
+        strong_rate = strong["Won"].sum() / strong["Submissions"].sum() if strong["Submissions"].sum() else 0
+        realism = st.select_slider("How well extra entries convert vs today", ["Cautious (50%)", "Realistic (70%)", "Same as today (100%)"],
+                                   value="Realistic (70%)")
+        rf = {"Cautious (50%)": 0.5, "Realistic (70%)": 0.7, "Same as today (100%)": 1.0}[realism]
+        pct = st.slider("Share of Pause + Be selective spend to move", 0, 100, 50, 5, format="%d%%")
+        moved = weak * pct / 100
+        lost_wins = sc[sc["Verdict"].isin(["Pause", "Be selective"])]["Won"].sum() * pct / 100
+        cap = strong["Submissions"].sum() * 0.5  # strong stages can absorb ~50% more entries before categories run out
+        extra_entries = min(moved / strong_cpe if strong_cpe else 0, cap)
+        unused = max(moved - extra_entries * strong_cpe, 0)
+        gained = extra_entries * strong_rate * rf
+        new_cpw = dec["Cost (USD)"].sum() / max(dec["Won"].sum() - lost_wins + gained, 1)
+        mini_cards([("Budget moved", money(moved), (f"{money(unused)} left over as savings" if unused > 1 else f"of {money(weak)} in weak stages"), "#7c6ff0"),
+                    ("Extra entries", f"{extra_entries:.0f}", f"at ${strong_cpe:,.0f} per entry in strong stages", "#3b8fd6"),
+                    ("Net wins", f"{gained - lost_wins:+.1f}", f"+{gained:.1f} gained, −{lost_wins:.1f} given up", "#0ea99b"),
+                    ("New cost per win", money(new_cpw, 0), f"was ${port_cpw:,.0f}", GOLD)])
+        st.caption("Extra entries are converted at the strong stages' current win rate, discounted by the setting above, "
+                   "because the best case studies are entered first. Extra entries are capped at +50% of today's entries in strong stages "
+                   "(they have limited relevant categories); any budget beyond that is shown as savings.")
+        html_block(INTEL_CSS + f'''<div class="pb2"><h4>Spend rules the engine recommends</h4><ul>
+          <li><b>Entry caps by verdict:</b> Double down = no cap (best cases only); Keep = same as last year; Be selective = max 2 per BU; Pause = 0–1 flagship.</li>
+          <li><b>Kill switch:</b> any stage at 0 wins after 4+ entries goes to Pause until a strategy change.</li>
+          <li><b>Cost ceiling:</b> don't enter where expected cost per win exceeds 1.5× portfolio average (${port_cpw * 1.5:,.0f}).</li>
+          <li><b>Early-bird fees:</b> track deadlines in the Upcoming tab and submit before late-fee windows open.</li>
+          <li><b>Joint entries:</b> co-entering with the client's agency often splits the fee and raises win odds.</li></ul></div>''')
+
+    # ===== Playbook ==========================================================
+    else:
+        html_block(INTEL_CSS + '''
+        <div class="pb2"><h4>1 · Tier every award before you enter</h4><ul>
+          <li><b>Tier 1 (always):</b> stages with Double-down verdicts, enter your best 3–6 cases.</li>
+          <li><b>Tier 2 (selective):</b> Keep / Be-selective stages, 1–2 cases per BU with hard numbers.</li>
+          <li><b>Tier 3 (test):</b> new organisers, one flagship case to learn the jury.</li>
+          <li><b>No-go:</b> Pause stages and juries that don't fit ad-tech (e.g. CRM-focused martech awards).</li></ul></div>
+        <div class="pb2"><h4>2 · 10-point entry gate (score 8+ to submit)</h4><ol>
+          <li>Clear business objective set by the brand, not the platform.</li>
+          <li>One sharp insight in one sentence.</li>
+          <li>Idea explained in under 50 words.</li>
+          <li>Results vs a baseline or control (sales, ROAS, installs, brand lift).</li>
+          <li>At least one third-party or client-verified metric.</li>
+          <li>Client sign-off and, ideally, a quote.</li>
+          <li>Category fit checked against last year's winners.</li>
+          <li>Agency / brand co-entry agreed so Affle is credited.</li>
+          <li>Campaign still live or ended within the eligibility window.</li>
+          <li>2-minute case video or strong visuals ready.</li></ol></div>
+        <div class="pb2"><h4>3 · Write entries the way winners do</h4><ul>
+          <li>Structure: Challenge → Insight → Idea → Execution → Results (≈ 10 / 20 / 20 / 20 / 30%).</li>
+          <li>Lead with the brand's business result; the platform is the "how", not the hero.</li>
+          <li>Name the AI / data / commerce mechanism concretely; 2026 juries rewarded this most.</li>
+          <li>Use the same campaign in categories that fit (effectiveness, mobile, programmatic) rather than many weak categories.</li></ul></div>
+        <div class="pb2"><h4>4 · BU angles</h4><ul>
+          <li><b>mediasmart:</b> CTV and programmatic effectiveness for big Indian brands; strongest at Agency Reporter, Adgully, e4m.</li>
+          <li><b>mDSP:</b> Domino's performance story converts at programmatic awards; avoid broad brand awards.</li>
+          <li><b>Appnext:</b> on-device discovery for app installs; best at programmatic and mobile awards, weak at ET.</li>
+          <li><b>Newton:</b> Kiddopia and MakeMyTrip storytelling won at ET DG+; keep entries tight.</li>
+          <li><b>RevX / Ultra Iris:</b> SEA retargeting and CTV; target tech-enabler categories in Indonesia.</li></ul></div>''')
+        if len(upc):
+            section("Calendar and recommendations", "From the Upcoming tab and upcoming rows in Entries")
+            show_df(upc, hide_index=True, width="stretch", column_config={"Why": st.column_config.TextColumn(width="large")})
