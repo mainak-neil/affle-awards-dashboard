@@ -2018,9 +2018,9 @@ with t_intel:
         html_block(INTEL_CSS + '<div class="ib"><h3>Analyst read-out</h3><ul>' +
                    "".join(f"<li>{b}</li>" for b in bullets if b) + "</ul></div>")
 
-        st.write("")
-        st.markdown("**Deep-dive brief with live research (Claude)**")
-        if secret("anthropic_api_key"):
+        if secret("anthropic_api_key"):  # whole block stays hidden until a key is added
+            st.write("")
+            st.markdown("**Deep-dive brief with live research (Claude)**")
             research = st.toggle("Research competitor winners on the web", value=True)
             if st.button("Generate analyst brief", icon=":material/auto_awesome:", type="primary"):
                 ctx = ("Affle awards data (declared awards, scored by our engine):\n" +
@@ -2038,9 +2038,6 @@ with t_intel:
             if st.session_state.get("ai_brief"):
                 with st.container(border=True):
                     st.markdown(st.session_state["ai_brief"])
-        else:
-            st.caption("Add `anthropic_api_key = \"…\"` in the app's Secrets to switch on a Claude-written brief that also "
-                       "researches this year's winners on the web. The rule-based read-out above works without it.")
 
     # ===== Award scorecard ===================================================
     elif view == "Award scorecard":
