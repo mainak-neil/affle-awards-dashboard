@@ -1971,6 +1971,7 @@ with t_intel:
         if stc:
             status_map = {norm_client(c): s.strip().title() for c, s in zip(camp["Client"], camp[stc]) if s.strip()}
     cagg["Campaign"] = cagg["Client"].map(lambda c: status_map.get(norm_client(c), "Unknown"))
+    use_camp = bool(status_map)  # campaign status is optional: everything about it stays hidden until the tab is filled
 
     # ---- upcoming ----------------------------------------------------------
     up_names = list(dict.fromkeys(df.loc[df["Status"] == "Upcoming", "Award"].tolist()))
@@ -2015,7 +2016,7 @@ with t_intel:
         "Analyst brief": "**What it is:** an automatic analyst summary of every declared award.\n\n"
                          "- It rewrites itself whenever you update **Won**, **Status** or **Cost** in the sheet and click *Refresh data*.\n"
                          "- **Double down / Pause / Be selective** come from the Award scorecard.\n"
-                         "- *Re-enter* clients come from the Case Studies columns and the **Campaigns** tab.\n"
+                         "- *Re-enter* clients come from the Case Studies columns.\n"
                          "- Use the sidebar filters (e.g. one BU) to get a brief for just that slice.",
         "Award scorecard": "**What it is:** a 0–100 score and a verdict for every declared award.\n\n"
                            "- **Score** = win rate (55) + cost per win vs average (30) + number of entries (15).\n"
@@ -2029,7 +2030,6 @@ with t_intel:
                          "Write *not relevant* in the Upcoming tab's BU Interest column to mark an award **Skip**.",
         "Case studies": "**What it is:** which client case studies to re-enter, rework or retire.\n\n"
                         "- Win rate uses the Case Studies Submitted / Won columns.\n"
-                        "- **Campaign** comes from the sheet's **Campaigns** tab: set Ongoing or Ended for each client.\n"
                         "- **Target next** lists upcoming awards from organisers where that client has already won.",
         "Competitors": "**What it is:** who won the awards we lost, what set them apart and our next move.\n\n"
                        "- Content comes from the sheet's **Competitors** tab, so anyone can edit or add rows.\n"
@@ -2075,7 +2075,7 @@ with t_intel:
             (f"<b>Strongest BU:</b> {best_bu.index[0]} ({best_bu.iloc[0]['r']:.0%} win rate). "
              f"<b>Weakest:</b> {best_bu.index[-1]} ({best_bu.iloc[-1]['r']:.0%}).") if len(best_bu) >= 2 else "",
             ("<b>Re-enter these winning case studies:</b> " + ", ".join(reentry["Client"].head(6))
-             + (". Mark campaign status in the Campaigns tab to confirm they're still live." if (reentry["Campaign"] == "Unknown").any() else ".")) if len(reentry) else "",
+             + ".") if len(reentry) else "",
             ("<b>Rework or retire:</b> " + ", ".join(rework["Client"].head(6)) + " have 3+ declared entries and no wins.") if len(rework) else "",
             "<b>Pattern behind our losses:</b> the awards we lost were won by brand + media-agency entries proving business results, "
             "and tech-enabler slots went to platforms such as InMobi and Amazon Ads. See the Competitors view.",
@@ -2095,7 +2095,7 @@ with t_intel:
                 ctx = ("Affle awards data (declared awards, scored by our engine):\n" +
                        sc[["Award", "Submissions", "Won", "Cost", "Win rate", "Cost per win", "Score", "Verdict"]].round(2).to_csv(index=False) +
                        "\nBy BU and award:\n" + sc_bu[["BU", "Award", "Submissions", "Won", "Cost", "Verdict"]].round(2).to_csv(index=False) +
-                       "\nClient case studies:\n" + cagg[["Client", "Entries", "Wins", "BUs", "Campaign"]].to_csv(index=False) +
+                       "\nClient case studies:\n" + cagg[["Client", "Entries", "Wins", "BUs"] + (["Campaign"] if use_camp else [])].to_csv(index=False) +
                        ("\nUpcoming awards:\n" + upc.to_csv(index=False) if len(upc) else "") +
                        f"\nToday is {datetime.now():%d %b %Y}. Write: 1) headline, 2) per-BU priorities, 3) where we lose and why vs "
                        "this year's winners, 4) cost optimisation with $ figures, 5) case studies to re-enter, 6) action list.")
@@ -2170,7 +2170,7 @@ with t_intel:
         ccs = cagg[cagg["BUs"].str.contains(re.escape(pick), case=False, na=False)].sort_values(["Wins", "Entries"], ascending=False)
         if len(ccs):
             section(f"{pick} case studies to lead with")
-            show_df(ccs[["Client", "Entries", "Wins", "Win rate", "Campaign"]].head(10), hide_index=True, width="stretch",
+            show_df(ccs[["Client", "Entries", "Wins", "Win rate"] + (["Campaign"] if use_camp else [])].head(10), hide_index=True, width="stretch",
                     column_config={"Win rate": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1)})
 
     # ===== Case studies ======================================================
@@ -2198,14 +2198,15 @@ with t_intel:
             mini_cards([("Proven winners", str(int(k.get("Re-enter: proven winner", 0))), "re-enter next cycle", "#0ea99b"),
                         ("Selective", str(int(k.get("Re-enter selectively", 0))), "pick categories carefully", "#3b8fd6"),
                         ("Rework / retire", str(int(k.get("Rework story or retire", 0))), "3+ entries, no wins", "#ef5da8"),
-                        ("Campaign unknown", str(int((cagg["Campaign"] == "Unknown").sum())), "fill the Campaigns tab", "#f2a53c")])
+                        ("Awaiting result", str(int(k.get("Awaiting first result", 0))), "no declared entry yet", "#f2a53c")])
             show_df(cagg.sort_values(["Wins", "Entries"], ascending=False)[
-                ["Client", "BUs", "Entries", "Wins", "Win rate", "Campaign", "Plan", "Target next"]],
+                ["Client", "BUs", "Entries", "Wins", "Win rate"] + (["Campaign"] if use_camp else []) + ["Plan", "Target next"]],
                 hide_index=True, width="stretch", column_config={
                     "Win rate": st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1),
                     "Target next": st.column_config.TextColumn(width="large")})
-            st.caption("**Campaign** comes from the Campaigns tab in the sheet (Client, BU, Campaign status = Ongoing / Ended). "
-                       "Ongoing winners are the best re-entry bets because the jury can see fresh results.")
+            if use_camp:
+                st.caption("**Campaign** comes from the Campaigns tab in the sheet (Client, BU, Campaign status = Ongoing / Ended). "
+                           "Ongoing winners are the best re-entry bets because the jury can see fresh results.")
 
     # ===== Competitors =======================================================
     elif view == "Competitors":
