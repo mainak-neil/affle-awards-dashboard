@@ -497,6 +497,10 @@ section[data-testid="stSidebar"] .st-key-nav_qoq button:hover {background:rgba(1
 section[data-testid="stSidebar"] .st-key-nav_qoq button p, section[data-testid="stSidebar"] .st-key-nav_qoq button span {color:#E3E8F3 !important; font-weight:700 !important;}
 @keyframes navShine {0%,100%{background-position:100% 0} 50%{background-position:0% 0}}
 @keyframes navGlow {0%,100%{box-shadow:0 0 0 1px rgba(255,226,150,.55), 0 6px 20px rgba(232,180,74,.30)} 50%{box-shadow:0 0 0 1px rgba(255,236,180,.9), 0 10px 32px rgba(232,180,74,.55)}}
+section[data-testid="stSidebar"] .st-key-nav_rec button {min-height:44px; border-radius:12px !important;
+  background:rgba(22,185,120,.10) !important; border:1.5px solid #2FCB8A !important; transition:all .2s;}
+section[data-testid="stSidebar"] .st-key-nav_rec button:hover {background:rgba(22,185,120,.22) !important; transform:translateY(-1px);}
+section[data-testid="stSidebar"] .st-key-nav_rec button p, section[data-testid="stSidebar"] .st-key-nav_rec button span {color:#E3F7EE !important; font-weight:700 !important;}
 @media (prefers-reduced-motion: reduce){ section[data-testid="stSidebar"] .st-key-nav_intel button {animation:none;} }
 .sb-brand {display:flex; align-items:center; gap:12px; padding:14px; margin:4px 0 18px; border-radius:14px;
   background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.09);}
@@ -721,6 +725,75 @@ if _unset:
 regions_all = ["India", "SEA", "Global"] + \
               sorted(r for r in set(df_all["Region"]) if r not in {"India", "SEA", "Global", "Not set"})
 
+
+
+# ---- Partner recognitions: optional "Recognitions" tab (no entry, no cost; kept out of award metrics)
+PARTNER_COLORS = {"appsflyer": "#0f9fe6", "singular": "#6b4ef6", "adjust": "#1e5bd8", "branch": "#0aa06e",
+                  "kochava": "#f97316", "google": "#34a853", "meta": "#1877f2"}
+REC_FIELDS = {  # canonical -> header keywords (first match wins)
+    "Date": ["date", "announced", "period"], "BU": ["bu", "business unit"],
+    "Partner": ["recognised by", "recognized by", "partner", "source"], "Programme": ["programme", "program", "index"],
+    "Recognition": ["recognition", "rank", "tier"], "Type": ["type"], "Region": ["region"], "Link": ["link", "url"],
+    "Notes": ["notes", "remarks"], "Show": ["show"], "QuarterTyped": ["quarter"],
+}
+
+
+def load_recognitions(tabs, fy_start, known_bus):
+    t = find_tab(tabs, "Recognitions")
+    if t is None or t.empty:
+        return pd.DataFrame()
+    t = t.copy().fillna("")
+    cols = {}
+    for c in t.columns:
+        h = str(c).strip().lower()
+        for k, keys in REC_FIELDS.items():
+            if k not in cols and any(w == h or w in h for w in keys):
+                if k == "Date" and "quarter" in h:
+                    continue
+                cols[k] = c
+                break
+    out = pd.DataFrame({k: (t[cols[k]] if k in cols else "") for k in REC_FIELDS})
+    for k in REC_FIELDS:
+        if k != "Date":
+            out[k] = out[k].astype(str).str.strip().replace({"nan": "", "None": "", "NaT": ""})
+    out = out[(out["Partner"] != "") | (out["Programme"] != "") | (out["Recognition"] != "")]
+    out = out[~out["Show"].str.lower().isin(["no", "n", "hide", "false"])]
+    if out.empty:
+        return pd.DataFrame()
+    lower = {b.lower(): b for b in known_bus}
+
+    def canon_bu(b):
+        x = " ".join(str(b).split())
+        if not x:
+            return "Not set"
+        if x.lower() in lower:
+            return lower[x.lower()]
+        hit = next((v for k, v in lower.items() if k.startswith(x.lower()) or x.lower().startswith(k)), None)
+        return hit or x
+
+    out["BU"] = out["BU"].map(canon_bu)
+    out["Region"] = out["Region"].map(norm_region).replace("", "Not set")
+    nice = {"appsflyer": "AppsFlyer", "singular": "Singular", "adjust": "Adjust", "branch": "Branch",
+            "kochava": "Kochava", "google": "Google", "meta": "Meta"}
+    out["Partner"] = out["Partner"].map(lambda v: nice.get(v.lower().replace(" ", ""), v))
+    out["Type"] = out["Type"].replace("", "Recognition")
+    dates = out["Date"].map(parse_date)
+    out["When"] = [d.strftime("%d %b %Y") if pd.notna(d) else str(raw).strip()
+                   for d, raw in zip(dates, out["Date"])]
+    out["Quarter"] = [quarter_label(d, fy_start)[0] if pd.notna(d) else (normalise_quarter(qt, fy_start) or "No date")
+                      for d, qt in zip(dates, out["QuarterTyped"])]
+    out["_d"] = dates
+    rk = out["Recognition"].str.extract(r"#\s*(\d+)|top[\s-]*(\d+)|rank(?:ed)?\s*(\d+)", flags=re.I)
+    out["_rank"] = pd.to_numeric(rk.bfill(axis=1).iloc[:, 0], errors="coerce")
+    return out.sort_values("_d", ascending=False, na_position="last").reset_index(drop=True)
+
+
+rec_all = load_recognitions(tabs, settings["fy_start"], bus_all)
+if len(rec_all):
+    quarters_all = sorted(set(quarters_all) | (set(rec_all["Quarter"]) - {"No date"}), key=quarter_sort_key)
+    bus_all = sorted(set(bus_all) | (set(rec_all["BU"]) - {"Not set"}), key=str.lower)
+    COLORS = bu_color_map(bus_all)
+
 FILTER_KEYS = ("f_region", "f_quarter", "f_bu", "f_status", "f_award")
 
 
@@ -735,6 +808,8 @@ with st.sidebar:
               on_click=go_to, args=("✦ Intelligence",), help="Analyst engine: priorities, competitors, cost optimisation")
     st.button("Q-o-Q comparison", key="nav_qoq", icon=":material/compare_arrows:", width="stretch",
               on_click=go_to, args=("Quarters · Q-o-Q",), help="Every quarter compared with the one before")
+    st.button("Partner recognitions", key="nav_rec", icon=":material/military_tech:", width="stretch",
+              on_click=go_to, args=("🏅 Recognitions",), help="Rankings and badges from AppsFlyer, Singular and other partners")
     st.markdown('<div style="height:6px"></div>', unsafe_allow_html=True)
     n_active = sum(1 for k in FILTER_KEYS if st.session_state.get(k))
     st.markdown(f'<div class="sb-sec"><b>Filters</b><em class="{"" if n_active else "off"}">'
@@ -1183,13 +1258,13 @@ if data_warnings:
         for w in data_warnings:
             st.markdown(f"- {w}")
 
-TAB_LABELS = ["Overview", "✦ Intelligence", "Awards", "Business units", "Quarters · Q-o-Q", "Clients", "Pipeline",
-              "Build your own", "Data"]
+TAB_LABELS = ["Overview", "✦ Intelligence", "Awards", "Business units", "Quarters · Q-o-Q", "🏅 Recognitions", "Clients",
+              "Pipeline", "Build your own", "Data"]
 try:
-    t_over, t_intel, t_award, t_bu, t_q, t_client, t_pipe, t_custom, t_data = st.tabs(
+    t_over, t_intel, t_award, t_bu, t_q, t_rec, t_client, t_pipe, t_custom, t_data = st.tabs(
         TAB_LABELS, key="main_tab", on_change="rerun")
 except TypeError:  # older Streamlit: tabs can't be switched from code
-    t_over, t_intel, t_award, t_bu, t_q, t_client, t_pipe, t_custom, t_data = st.tabs(TAB_LABELS)
+    t_over, t_intel, t_award, t_bu, t_q, t_rec, t_client, t_pipe, t_custom, t_data = st.tabs(TAB_LABELS)
 if st.session_state.pop("scroll_to_tabs", False):
     html_block("<span></span>", "setTimeout(function(){var t=document.querySelector('[role=tablist]');"
                "if(t){t.scrollIntoView({behavior:'smooth',block:'start'});}},350);")
@@ -1518,6 +1593,134 @@ with t_q:
         piv = piv.sort_values("Total", ascending=False)
         piv.loc["Total"] = piv.sum()
         st.dataframe(piv.style.format("{:,.0f}"), width="stretch")
+
+# ----------------------------------------------------------------------------
+# Partner recognitions (no entry, no cost — kept out of every award metric)
+# ----------------------------------------------------------------------------
+REC_CSS = """<style>
+.rh {position:relative; overflow:hidden; border-radius:18px; padding:22px 24px; color:#fff;
+  background:radial-gradient(120% 140% at 0% 0%, #13424A 0%, #0E1A3A 55%, #17204A 100%);}
+.rh::before {content:""; position:absolute; inset:-40%; background:conic-gradient(from 0deg, transparent 0 70%, rgba(47,203,138,.25) 80%, transparent 90%);
+  animation:rhspin 14s linear infinite;}
+@keyframes rhspin {to {transform:rotate(360deg);}}
+.rh > * {position:relative;}
+.rh .top {display:flex; align-items:center; gap:10px; flex-wrap:wrap;}
+.rh h2 {font-family:'Sora','Segoe UI',sans-serif; font-size:26px; margin:0; color:#fff;}
+.rh h2 b {color:#5BE3A8;}
+.rh .pill {font-size:12px; font-weight:700; padding:4px 10px; border-radius:999px; background:rgba(47,203,138,.18); color:#7CF0BE; border:1px solid rgba(47,203,138,.45);}
+.rh p {color:#C9D3E8; margin:6px 0 14px; font-size:14px;}
+.rh .stats {display:flex; gap:12px; flex-wrap:wrap;}
+.rh .st {background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.12); border-radius:12px; padding:10px 14px; min-width:120px;}
+.rh .st .v {font-family:'Sora',sans-serif; font-size:22px; font-weight:700;}
+.rh .st .l {font-size:12px; color:#AEB8CF;}
+.rgrid {display:grid; grid-template-columns:repeat(auto-fill,minmax(270px,1fr)); gap:14px; margin-top:4px;}
+.rc {background:#fff; border:1px solid #E5E9F2; border-radius:14px; padding:14px 16px; box-shadow:0 2px 10px rgba(14,26,58,.05);
+  border-top:4px solid var(--pc); transition:transform .2s, box-shadow .2s; display:flex; flex-direction:column; gap:7px;}
+.rc:hover {transform:translateY(-3px); box-shadow:0 10px 24px rgba(14,26,58,.12);}
+.rc .row {display:flex; justify-content:space-between; align-items:center; gap:8px;}
+.rc .pb {flex:0 0 auto; width:auto; font-size:12px; font-weight:800; color:#fff; background:var(--pc); padding:3px 9px; border-radius:999px;}
+.rc .ty {flex:0 0 auto; font-size:11.5px; font-weight:700; color:#5A6378; background:#F1F4FA; padding:3px 8px; border-radius:6px;}
+.rc .pg {font-size:13.5px; color:#3A4358; font-weight:600; line-height:1.35;}
+.rc .rk {font-family:'Sora',sans-serif; font-size:20px; font-weight:700; color:#0E1A3A;}
+.rc .bu {display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:700; color:#0E1A3A;}
+.rc .bu img {height:18px; max-width:70px; object-fit:contain; background:#0E1A3A; border-radius:4px; padding:2px 4px;}
+.rc .bu i {width:9px; height:9px; border-radius:50%; background:var(--bc); display:inline-block;}
+.rc .mt {font-size:12px; color:#7A839A;}
+.rc .nt {font-size:12px; color:#5A6378; font-style:italic;}
+.rc a {font-size:12.5px; font-weight:700; color:#1e5bd8; text-decoration:none;}
+.rempty {border:1.5px dashed #BFD0E6; border-radius:14px; padding:18px 20px; background:#F7FAFF; color:#3A4358; font-size:14px;}
+.rempty b {color:#0E1A3A;}
+</style>"""
+
+with t_rec:
+    rec = rec_all.copy() if len(rec_all) else pd.DataFrame()
+    if len(rec):  # the sidebar filters apply here too (Status / Award don't exist for recognitions)
+        for col, sel in [("Region", f_region), ("Quarter", f_quarter), ("BU", f_bu)]:
+            if sel:
+                rec = rec[rec[col].isin(sel)]
+    hdr_l, hdr_r = st.columns([5, 1])
+    with hdr_r:
+        how_to("**What it is:** rankings, badges and certifications that partners such as AppsFlyer, Singular or "
+               "Google give our BUs. We don't submit anything and nothing is paid.\n\n"
+               "- Add one row per recognition in the sheet's **Recognitions** tab.\n"
+               "- Put an actual date in **Date announced** so it lands in the right quarter.\n"
+               "- Set **Show on dashboard** to *No* to hide a row without deleting it.\n"
+               "- Sidebar Region, Quarter and BU filters apply here. These never count in award wins, spend or cost per win.",
+               container=hdr_r)
+    if rec_all.empty:
+        html_block(REC_CSS + '<div class="rempty"><b>No partner recognitions yet.</b><br>'
+                   'Add them in the Google Sheet\'s <b>Recognitions</b> tab: one row each with Date announced, BU, '
+                   'Recognised by (AppsFlyer, Singular…), Programme / Index, Recognition (rank or tier), Type, Region and Link. '
+                   'They appear here after <b>Refresh data</b> or within 5 minutes.</div>')
+    elif rec.empty:
+        st.info("No recognitions match the current sidebar filters.")
+    else:
+        n, n_p, n_b = len(rec), rec["Partner"].replace("", pd.NA).nunique(), rec.loc[rec["BU"] != "Not set", "BU"].nunique()
+        top10 = int((rec["_rank"] <= 10).sum())
+        yrs = sorted({d.year for d in rec["_d"] if pd.notna(d)})
+        span = (f" in {yrs[0]}" if len(yrs) == 1 else f" · {yrs[0]}–{yrs[-1]}") if yrs else ""
+        html_block(REC_CSS + f'''<div class="rh"><div class="top"><h2><b>{cu(n)}</b> partner recognition{"" if n == 1 else "s"}{esc(span)}</h2>
+          <span class="pill">No entry · no cost</span></div>
+          <p>Rankings, badges and certifications earned through performance on partner platforms.</p>
+          <div class="stats"><div class="st"><div class="v">{cu(n_p)}</div><div class="l">partners</div></div>
+          <div class="st"><div class="v">{cu(n_b)}</div><div class="l">BUs recognised</div></div>
+          <div class="st"><div class="v">{cu(top10)}</div><div class="l">top-10 rankings</div></div>
+          <div class="st"><div class="v">{cu(rec["Quarter"].replace("No date", pd.NA).nunique())}</div><div class="l">quarters</div></div></div></div>''',
+                   COUNT_UP_JS)
+
+        partners = [p for p in rec["Partner"].value_counts().index if p]
+        pick = st.pills("Recognised by", ["All"] + partners, default="All", key="rec_partner") or "All"
+        view = rec if pick == "All" else rec[rec["Partner"] == pick]
+
+        def pcol(p):
+            return PARTNER_COLORS.get(str(p).lower().replace(" ", ""), "#5A6378")
+
+        cards = []
+        for _, r in view.iterrows():
+            logo = logo_data_uri(r["BU"]) if r["BU"] != "Not set" else None
+            bu_html = (f'<img src="{logo}" alt="">{esc(r["BU"])}' if logo else f'<i style="--bc:{COLORS.get(r["BU"], "#8a8f98")}"></i>{esc(r["BU"])}')
+            meta = " · ".join(x for x in [r["When"], r["Quarter"] if r["Quarter"] != "No date" else "", r["Region"] if r["Region"] != "Not set" else ""] if x)
+            link = r["Link"] if re.match(r"https?://", r["Link"]) else ""
+            cards.append(
+                f'<div class="rc" style="--pc:{pcol(r["Partner"])}"><div class="row"><span class="pb">{esc(r["Partner"] or "Partner")}</span>'
+                f'<span class="ty">{esc(r["Type"])}</span></div>'
+                f'<div class="pg">{esc(r["Programme"])}</div>'
+                + (f'<div class="rk">{esc(r["Recognition"])}</div>' if r["Recognition"] else "")
+                + f'<div class="row"><span class="bu">{bu_html}</span></div>'
+                + (f'<div class="mt">{esc(meta)}</div>' if meta else "")
+                + (f'<div class="nt">{esc(r["Notes"])}</div>' if r["Notes"] else "")
+                + (f'<a href="{esc(link)}" target="_blank" rel="noopener">View source ↗</a>' if link else "")
+                + '</div>')
+        html_block(REC_CSS + '<div class="rgrid">' + "".join(cards) + '</div>')
+
+        st.write("")
+        c1, c2 = st.columns(2)
+        with c1:
+            section("Recognitions by BU")
+            b = view.groupby("BU").size().sort_values().reset_index(name="Recognitions")
+            fig = px.bar(b, x="Recognitions", y="BU", orientation="h", color="BU",
+                         color_discrete_map={**COLORS, "Not set": "#8a8f98"}, text="Recognitions")
+            fig.update_layout(showlegend=False, yaxis_title=None)
+            fig.update_xaxes(dtick=1, tickformat=",d")
+            fig.update_traces(textposition="outside", cliponaxis=False)
+            chart(fig, height=max(240, 46 * len(b) + 80))
+        with c2:
+            section("Recognitions by quarter", "Indian FY quarters, from Date announced")
+            qd = view[view["Quarter"] != "No date"].assign(Partner=lambda x: x["Partner"].replace("", "Other"))
+            if qd.empty:
+                st.caption("Add dates in the Date announced column to see the quarter view.")
+            else:
+                qq = qd.groupby(["Quarter", "Partner"]).size().reset_index(name="Recognitions")
+                order = sorted(qq["Quarter"].unique(), key=quarter_sort_key)
+                fig = px.bar(qq, x="Quarter", y="Recognitions", color="Partner", category_orders={"Quarter": order},
+                             color_discrete_map={p: pcol(p) for p in qq["Partner"].unique()})
+                fig.update_layout(barmode="stack", yaxis_title=None, legend=dict(orientation="h", y=-0.2))
+                fig.update_yaxes(dtick=1, tickformat=",d")
+                chart(fig, height=max(240, 46 * len(b) + 80))
+        with st.expander("All recognitions (table)", icon=":material/table:"):
+            show_df(view[["When", "Quarter", "BU", "Partner", "Programme", "Recognition", "Type", "Region", "Link", "Notes"]],
+                    hide_index=True, width="stretch",
+                    column_config={"Link": st.column_config.LinkColumn(display_text="Open ↗")})
 
 # ----------------------------------------------------------------------------
 # Clients explorer
