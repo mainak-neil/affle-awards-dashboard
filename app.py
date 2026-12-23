@@ -30,7 +30,7 @@ st.set_page_config(page_title="Affle Awards Dashboard", page_icon="🏆", layout
 
 BU_COLORS = {
     "appnext": "#0ea99b", "mdsp": "#ff7a4a", "mediasmart": "#7c6ff0",
-    "newton": "#f2a53c", "revx": "#ef5da8", "ultra iris": "#3b8fd6",
+    "newton": "#f2a53c", "revx": "#ef5da8", "ultra iris": "#3b8fd6", "jampp": "#26a0c9",
 }
 EXTRA_COLORS = ["#5bb85c", "#8d6e63", "#26a0c9", "#c2185b", "#7cb342", "#455a64"]
 STATUS_COLORS = {"Declared": "#0ea99b", "Pending": "#f2a53c", "Upcoming": "#8a8f98"}
@@ -38,7 +38,7 @@ px.defaults.color_discrete_sequence = ["#0ea99b", "#ff7a4a", "#7c6ff0", "#f2a53c
 LOGO_FILES = {
     "affle": "affle.png",
     "appnext": "appnext.png", "mdsp": "mdsp.png", "mediasmart": "mediasmart.png",
-    "newton": "newton.webp", "revx": "revx.webp", "ultra": "ultra.png",
+    "newton": "newton.webp", "revx": "revx.webp", "ultra": "ultra.png", "jampp": "jampp.png",
 }
 
 # Canonical column name -> accepted spellings in the sheet (case-insensitive)
@@ -81,9 +81,12 @@ def logo_data_uri(name: str) -> str | None:
     if not key:
         return None
     path = ASSETS / LOGO_FILES[key]
-    if not path.exists():
-        return None
-    mime = "image/webp" if path.suffix == ".webp" else "image/png"
+    if not path.exists():  # accept the logo in any common format, e.g. assets/jampp.svg
+        path = next((ASSETS / f"{Path(LOGO_FILES[key]).stem}{ext}" for ext in (".png", ".webp", ".svg", ".jpg", ".jpeg")
+                     if (ASSETS / f"{Path(LOGO_FILES[key]).stem}{ext}").exists()), None)
+        if path is None:
+            return None
+    mime = {".webp": "image/webp", ".svg": "image/svg+xml", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}.get(path.suffix.lower(), "image/png")
     return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"
 
 
@@ -680,10 +683,45 @@ except Exception as e:
     st.stop()
 
 quarters_all = sorted(df_all["Quarter"].unique(), key=quarter_sort_key)
-bus_all = sorted(df_all["BU"].unique(), key=str.lower)
+NOT_A_BU = re.compile(r"interest|checking|^tbd$|unassigned|evaluat|planning|shortlist", re.I)  # stage words, not BUs
+bus_all = sorted([b for b in df_all["BU"].unique() if not NOT_A_BU.search(str(b))], key=str.lower)
 COLORS = bu_color_map(bus_all)
 
-FILTER_KEYS = ("f_quarter", "f_bu", "f_status", "f_award")
+
+# ---- Region: from the sheet's "Region" tab (Award -> India / SEA), or a Region column in Entries
+def norm_region(v) -> str:
+    t = str(v or "").strip().lower()
+    if not t or t in {"nan", "none", "-"}:
+        return ""
+    if t in {"in", "india", "ind"} or "india" in t:
+        return "India"
+    if t in {"global", "worldwide", "world", "international", "intl"} or "global" in t:
+        return "Global"
+    if any(k in t for k in ["sea", "south east", "southeast", "south-east", "indonesia", "malaysia", "singapore",
+                            "thailand", "vietnam", "philippines"]):
+        return "SEA"
+    return str(v).strip()
+
+
+region_map = {}
+_rt = find_tab(tabs, "Region")
+if _rt is not None and _rt.shape[1] >= 2:
+    for a, r in zip(_rt.iloc[:, 0].astype(str), _rt.iloc[:, 1]):
+        if a.strip() and a.strip().lower() != "nan" and norm_region(r):
+            region_map[" ".join(a.split()).lower()] = norm_region(r)
+_col = next((c for c in entries_raw.columns if str(c).strip().lower() == "region"), None)
+_row_region = (entries_raw.loc[df_all.index, _col].map(norm_region) if _col is not None
+               else pd.Series("", index=df_all.index))
+df_all["Region"] = [rr or region_map.get(" ".join(a.split()).lower(), "") for a, rr in zip(df_all["Award"], _row_region)]
+df_all["Region"] = df_all["Region"].replace("", "Not set")
+_unset = sorted(df_all.loc[df_all["Region"] == "Not set", "Award"].unique())
+if _unset:
+    data_warnings.append(f"{len(_unset)} award(s) have no region in the Region tab: " + ", ".join(_unset[:4])
+                         + ("…" if len(_unset) > 4 else "") + ". They are hidden when a Region filter is on.")
+regions_all = ["India", "SEA", "Global"] + \
+              sorted(r for r in set(df_all["Region"]) if r not in {"India", "SEA", "Global", "Not set"})
+
+FILTER_KEYS = ("f_region", "f_quarter", "f_bu", "f_status", "f_award")
 
 
 def _clear_filters():
@@ -701,6 +739,7 @@ with st.sidebar:
     n_active = sum(1 for k in FILTER_KEYS if st.session_state.get(k))
     st.markdown(f'<div class="sb-sec"><b>Filters</b><em class="{"" if n_active else "off"}">'
                 f'{n_active if n_active else "None"} active</em></div>', unsafe_allow_html=True)
+    f_region = st.multiselect("Region", regions_all, placeholder="All regions", key="f_region")
     f_quarter = st.multiselect("Quarter", quarters_all, placeholder="All quarters", key="f_quarter")
     f_bu = st.multiselect("Business unit", bus_all, placeholder="All business units", key="f_bu")
     f_status = st.multiselect("Status", ["Declared", "Pending", "Upcoming"], placeholder="All statuses", key="f_status")
@@ -719,7 +758,7 @@ with st.sidebar:
         unsafe_allow_html=True)
 
 df = df_all.copy()
-for col, sel in [("Quarter", f_quarter), ("BU", f_bu), ("Status", f_status), ("Award", f_award)]:
+for col, sel in [("Region", f_region), ("Quarter", f_quarter), ("BU", f_bu), ("Status", f_status), ("Award", f_award)]:
     if sel:
         df = df[df[col].isin(sel)]
 
@@ -1279,7 +1318,7 @@ with t_award:
 # Business unit explorer
 # ----------------------------------------------------------------------------
 with t_bu:
-    bu_rank = df.groupby("BU")["Cost (USD)"].sum().sort_values(ascending=False).index.tolist()
+    bu_rank = [b for b in df.groupby("BU")["Cost (USD)"].sum().sort_values(ascending=False).index if not NOT_A_BU.search(str(b))]
     bpick = st.selectbox("Choose a business unit", bu_rank, key="bu_pick")
     b = df[df["BU"] == bpick]
     bd = b[b["Status"] == "Declared"]
@@ -1718,7 +1757,7 @@ with t_custom:
 with t_data:
     st.caption("Rows from the 'Entries' tab after the sidebar filters. To change anything, edit the Google Sheet "
                "and press Refresh data.")
-    show = df[[c for c in df.columns if c in COLUMN_ALIASES]]
+    show = df[[c for c in df.columns if c in COLUMN_ALIASES or c == "Region"]]
     show_df(show, hide_index=True, width="stretch", column_config={
         "Submission Date": st.column_config.DateColumn(format="DD MMM YYYY"),
         "Result Date": st.column_config.DateColumn(format="DD MMM YYYY"),
@@ -2291,7 +2330,9 @@ with t_intel:
           <li><b>mDSP:</b> Domino's performance story converts at programmatic awards; avoid broad brand awards.</li>
           <li><b>Appnext:</b> on-device discovery for app installs; best at programmatic and mobile awards, weak at ET.</li>
           <li><b>Newton:</b> Kiddopia and MakeMyTrip storytelling won at ET DG+; keep entries tight.</li>
-          <li><b>RevX / Ultra Iris:</b> SEA retargeting and CTV; target tech-enabler categories in Indonesia.</li></ul></div>''')
+          <li><b>RevX / Ultra Iris:</b> SEA retargeting and CTV; target tech-enabler categories in Indonesia.</li>
+          <li><b>Jampp:</b> app-marketing and retargeting for big SEA apps (Tokopedia won at MEA Indonesia); lead with
+              re-engagement and ROAS proof, and target mobile and performance categories in Indonesia and SEA.</li></ul></div>''')
         if len(upc):
             section("Calendar and recommendations", "From the Upcoming tab and upcoming rows in Entries")
             show_df(upc, hide_index=True, width="stretch", column_config={"Why": st.column_config.TextColumn(width="large")})
